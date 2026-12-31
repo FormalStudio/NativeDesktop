@@ -7,6 +7,7 @@ pub mod paste;
 pub mod paths;
 pub mod platform;
 pub mod semantic;
+pub mod texts;
 pub mod time;
 
 pub use clock::FrameTime;

@@ -10,6 +10,8 @@
 //!   everything, which is what [`Capabilities::default`] says.
 //! - Full screen: no controls.
 
+use nd_core::tr;
+
 /// The decoration mode the compositor configured, from `zxdg_toplevel_decoration_v1.configure`.
 /// Without the protocol (GNOME Mutter, Weston) the client draws its own, so it is `Client`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,15 @@ impl Control {
             Control::Minimize => "minimize",
             Control::Maximize => "maximize",
             Control::Close => "close",
+        }
+    }
+
+    /// What a screen reader says.
+    pub fn label(self) -> &'static str {
+        match self {
+            Control::Minimize => tr!("Minimize"),
+            Control::Maximize => tr!("Maximize"),
+            Control::Close => tr!("Close"),
         }
     }
 }

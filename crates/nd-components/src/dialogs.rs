@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use nd_core::tr;
 use nd_gpui::gpui::SharedString;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -99,7 +100,7 @@ impl Alert {
     /// danger colour elsewhere) and a Cancel that Return and Esc press. The action is button 0,
     /// Cancel is button 1.
     pub fn confirm(title: impl Into<SharedString>, action: impl Into<SharedString>) -> Self {
-        Self::new(title).style(AlertStyle::Warning).destructive(action).cancel("Cancel")
+        Self::new(title).style(AlertStyle::Warning).destructive(action).cancel(tr!("Cancel"))
     }
 
     /// The index of the button Return presses: the one the app chose with

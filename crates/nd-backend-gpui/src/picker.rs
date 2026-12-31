@@ -9,7 +9,7 @@ use std::rc::Rc;
 use nd_components::emoji::EmojiCallback;
 use nd_components::{CommandPaletteProps, EmojiAnchor, EmojiPicker};
 use nd_core::semantic::{Role, SemanticNode};
-use nd_core::{NodeId, Rect, WindowId};
+use nd_core::{NodeId, Rect, WindowId, tr};
 use nd_gpui::gpui::{self, Anchor, AnyElement, InteractiveElement, IntoElement, ParentElement, Styled, div, point, px};
 use nd_ui::semantics::part_id;
 use nd_ui::{Modality, OverlayProps, Placement};
@@ -292,7 +292,7 @@ impl GpuiBackend {
             visible: true,
             children,
         };
-        let mut search = node(1, Role::SearchBox, "SearchField", "Search Emoji".into(), Vec::new());
+        let mut search = node(1, Role::SearchBox, "SearchField", tr!("Search Emoji").into(), Vec::new());
         search.value = Some(open.picker.query().to_owned());
         search.focused = true;
         let mut children = vec![search];
@@ -308,7 +308,7 @@ impl GpuiBackend {
             n.checked = Some(true);
             n
         }));
-        Some(node(0, Role::Dialog, "EmojiPicker", "Emoji".into(), children))
+        Some(node(0, Role::Dialog, "EmojiPicker", tr!("Emoji").into(), children))
     }
 }
 

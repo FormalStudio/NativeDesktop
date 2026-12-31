@@ -31,7 +31,7 @@ use nd_components::{
 };
 use nd_core::semantic::{Role, SemanticNode};
 use nd_core::time::Instant;
-use nd_core::{NodeId, Point, Rect, WindowId};
+use nd_core::{NodeId, Point, Rect, WindowId, tr};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, Anchor, AnyElement, Bounds, DispatchPhase, ElementId, HitboxBehavior, InteractiveElement, IntoElement,
@@ -2105,15 +2105,15 @@ impl ChromeServices for GpuiChrome {
 /// `gtk_accelerator_get_label` writes it: "Shift+Ctrl+S". The platform key is Super on Linux.
 fn accelerator_text(modifiers: &gpui::Modifiers, key: &str, gtk: bool) -> SharedString {
     let platform = if cfg!(target_os = "macos") {
-        "Cmd"
+        tr!("Cmd")
     } else if cfg!(target_os = "windows") {
-        "Win"
+        tr!("Win")
     } else {
-        "Super"
+        tr!("Super")
     };
     let mut parts: Vec<String> = Vec::new();
-    let (control, alt) = ((modifiers.control, "Ctrl"), (modifiers.alt, "Alt"));
-    let (shift, platform) = ((modifiers.shift, "Shift"), (modifiers.platform, platform));
+    let (control, alt) = ((modifiers.control, tr!("Ctrl")), (modifiers.alt, tr!("Alt")));
+    let (shift, platform) = ((modifiers.shift, tr!("Shift")), (modifiers.platform, platform));
     let order = if gtk { [shift, control, alt, platform] } else { [control, platform, alt, shift] };
     for (on, name) in order {
         if on {
@@ -2122,22 +2122,22 @@ fn accelerator_text(modifiers: &gpui::Modifiers, key: &str, gtk: bool) -> Shared
     }
     let mut chars = key.chars();
     let key = match key {
-        "backspace" if gtk => "BackSpace".into(),
-        "delete" if gtk => "Delete".into(),
-        "escape" if gtk => "Escape".into(),
-        "enter" if gtk => "Return".into(),
-        "pageup" if gtk => "Page Up".into(),
-        "pagedown" if gtk => "Page Down".into(),
-        "backspace" => "Backspace".into(),
-        "delete" => "Del".into(),
-        "escape" => "Esc".into(),
-        "enter" => "Enter".into(),
-        "space" => "Space".into(),
-        "tab" => "Tab".into(),
-        "up" => "Up".into(),
-        "down" => "Down".into(),
-        "left" => "Left".into(),
-        "right" => "Right".into(),
+        "backspace" if gtk => tr!("BackSpace").into(),
+        "delete" if gtk => tr!("Delete").into(),
+        "escape" if gtk => tr!("Escape").into(),
+        "enter" if gtk => tr!("Return").into(),
+        "pageup" if gtk => tr!("Page Up").into(),
+        "pagedown" if gtk => tr!("Page Down").into(),
+        "backspace" => tr!("Backspace").into(),
+        "delete" => tr!("Del").into(),
+        "escape" => tr!("Esc").into(),
+        "enter" => tr!("Enter").into(),
+        "space" => tr!("Space").into(),
+        "tab" => tr!("Tab").into(),
+        "up" => tr!("Up").into(),
+        "down" => tr!("Down").into(),
+        "left" => tr!("Left").into(),
+        "right" => tr!("Right").into(),
         _ => chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default(),
     };
     parts.push(key);

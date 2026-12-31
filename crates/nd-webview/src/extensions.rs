@@ -28,6 +28,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use nd_core::tr;
 use nd_ui::App;
 
 use crate::Once;
@@ -289,27 +290,28 @@ pub fn ask_store_install(
 
 /// Chrome's wording for what an extension can do, for the permissions that carry a warning in
 /// its install prompt; the rest (storage, alarms, ...) carry none there either.
-const WARNINGS: &[(&str, &str)] = &[
-    ("tabs", "Read your browsing history"),
-    ("webNavigation", "Read your browsing history"),
-    ("history", "Read and change your browsing history"),
-    ("topSites", "Read a list of your most frequently visited websites"),
-    ("bookmarks", "Read and change your bookmarks"),
-    ("downloads", "Manage your downloads"),
-    ("nativeMessaging", "Communicate with cooperating native applications"),
-    ("notifications", "Display notifications"),
-    ("clipboardRead", "Read data you copy and paste"),
-    ("clipboardWrite", "Modify data you copy and paste"),
-    ("privacy", "Change your privacy-related settings"),
-    ("management", "Manage your apps, extensions, and themes"),
-    ("declarativeNetRequest", "Block content on any page"),
-    ("geolocation", "Detect your physical location"),
-    ("contentSettings", "Change your settings that control websites' access to features"),
-    ("proxy", "Read and change all your data on all websites"),
-    ("debugger", "Access the page debugger backend"),
-    ("desktopCapture", "Capture content of your screen"),
-    ("tabCapture", "Read and change all your data on all websites"),
-];
+fn warning(permission: &str) -> Option<&'static str> {
+    Some(match permission {
+        "tabs" | "webNavigation" => tr!("Read your browsing history"),
+        "history" => tr!("Read and change your browsing history"),
+        "topSites" => tr!("Read a list of your most frequently visited websites"),
+        "bookmarks" => tr!("Read and change your bookmarks"),
+        "downloads" => tr!("Manage your downloads"),
+        "nativeMessaging" => tr!("Communicate with cooperating native applications"),
+        "notifications" => tr!("Display notifications"),
+        "clipboardRead" => tr!("Read data you copy and paste"),
+        "clipboardWrite" => tr!("Modify data you copy and paste"),
+        "privacy" => tr!("Change your privacy-related settings"),
+        "management" => tr!("Manage your apps, extensions, and themes"),
+        "declarativeNetRequest" => tr!("Block content on any page"),
+        "geolocation" => tr!("Detect your physical location"),
+        "contentSettings" => tr!("Change your settings that control websites' access to features"),
+        "proxy" | "tabCapture" => tr!("Read and change all your data on all websites"),
+        "debugger" => tr!("Access the page debugger backend"),
+        "desktopCapture" => tr!("Capture content of your screen"),
+        _ => return None,
+    })
+}
 
 /// The lines under "It can:" in Chrome's install prompt for `manifest` (the manifest's JSON):
 /// site access first, then the other warnings, each said once.
@@ -337,7 +339,7 @@ pub fn permission_lines(manifest: &str) -> Vec<String> {
     };
     let mut lines = Vec::new();
     if patterns.iter().any(|p| all_hosts(p)) {
-        lines.push("Read and change all your data on all websites".to_owned());
+        lines.push(tr!("Read and change all your data on all websites").to_owned());
     } else {
         let mut hosts: Vec<String> = Vec::new();
         for h in patterns.iter().filter_map(|p| host(p)) {
@@ -347,19 +349,23 @@ pub fn permission_lines(manifest: &str) -> Vec<String> {
         }
         match hosts.len() {
             0 => {}
-            1 => lines.push(format!("Read and change your data on {}", hosts[0])),
+            1 => lines.push(tr!("Read and change your data on {host}", host = hosts[0])),
             2 | 3 => {
                 let (last, rest) = hosts.split_last().expect("two or three hosts");
-                lines.push(format!("Read and change your data on {} and {last}", rest.join(", ")));
+                lines.push(tr!(
+                    "Read and change your data on {hosts} and {last}",
+                    hosts = rest.join(", "),
+                    last = last
+                ));
             }
-            _ => lines.push("Read and change your data on a number of websites".to_owned()),
+            _ => lines.push(tr!("Read and change your data on a number of websites").to_owned()),
         }
     }
     for p in &permissions {
-        if let Some((_, line)) = WARNINGS.iter().find(|(name, _)| name == p)
+        if let Some(line) = warning(p)
             && !lines.iter().any(|l| l == line)
         {
-            lines.push((*line).to_owned());
+            lines.push(line.to_owned());
         }
     }
     lines

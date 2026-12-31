@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use nd_components::{SEEK, SeekBarProps, SeekModel, TextStyle, format_clock};
-use nd_core::NodeId;
 use nd_core::time::Instant;
+use nd_core::{NodeId, tr};
 use nd_gpui::gpui::{
     self, AnyElement, App, DispatchPhase, ElementId, FontFeatures, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
@@ -29,7 +29,7 @@ pub(crate) struct Seek {
 pub(crate) fn describe(props: &SeekBarProps, model: &mut SeekModel, now: Instant) -> String {
     let shown = model.shown(props, now);
     match props.duration {
-        Some(d) => format!("{} of {}", format_clock(shown), format_clock(d)),
+        Some(d) => tr!("{position} of {duration}", position = format_clock(shown), duration = format_clock(d)),
         None => format_clock(shown),
     }
 }

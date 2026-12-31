@@ -1,6 +1,7 @@
 //! What an app hands a preview, and what it hears back.
 
 use nd_core::time::Duration;
+use nd_core::tr;
 use nd_preview::Data;
 
 use crate::prelude::*;
@@ -138,16 +139,16 @@ impl ItemAction {
     }
 
     pub fn copy() -> Self {
-        Self::new(COPY, "Copy").icon(Icon::Copy)
+        Self::new(COPY, tr!("Copy")).icon(Icon::Copy)
     }
 
     pub fn save() -> Self {
-        Self::new(SAVE, "Save\u{2026}").icon(Icon::Download)
+        Self::new(SAVE, tr!("Save…")).icon(Icon::Download)
     }
 
     /// Opens the item in `app`, the name of its default app.
     pub fn open(app: Option<&str>) -> Self {
-        Self::new(OPEN, app.map_or("Open".to_owned(), |app| format!("Open with {app}")))
+        Self::new(OPEN, app.map_or_else(|| tr!("Open").to_owned(), |app| tr!("Open with {app}", app = app)))
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {

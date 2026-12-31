@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 pub use nd_components::services::{about, alert, dismiss_menus, open_dialog, save_dialog, set_menus};
 pub use nd_components::*;
+use nd_core::tr;
 use nd_ui::prelude::*;
 use nd_ui::{WindowId, WindowKind};
 
@@ -170,8 +171,10 @@ pub fn open_settings<V: Render>(
         let _ = id;
         return None;
     }
-    let options =
-        WindowOptions::main("settings").title("Settings").kind(WindowKind::Settings).size(size(px(560.), px(420.)));
+    let options = WindowOptions::main("settings")
+        .title(tr!("Settings"))
+        .kind(WindowKind::Settings)
+        .size(size(px(560.), px(420.)));
     Some(cx.open_window(options, build))
 }
 

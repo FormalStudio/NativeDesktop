@@ -16,7 +16,7 @@ use nd_components::{
     AboutPanel, Alert, AlertPresentation, AlertResponse, AlertStyle, ButtonRole, ContextMenu, EmojiAnchor, Menu,
     MenuButtonFace, MenuItem, MenuKind, MenuRole, OpenDialog, SaveDialog,
 };
-use nd_core::{NodeId, WindowId};
+use nd_core::{NodeId, WindowId, tr};
 use nd_ui::{Action, App, KeyBinding};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -150,43 +150,43 @@ fn bind(menu_item: &NSMenuItem, action: &dyn Action, bindings: &[KeyBinding]) {
 fn role_item(mtm: MainThreadMarker, role: MenuRole, app_name: &str) -> Retained<NSMenuItem> {
     let cmd = NSEventModifierFlags::Command;
     let (title, action, key, mask) = match role {
-        MenuRole::About => (format!("About {app_name}"), sel!(orderFrontStandardAboutPanel:), "", cmd),
+        MenuRole::About => (tr!("About {app}", app = app_name), sel!(orderFrontStandardAboutPanel:), "", cmd),
         MenuRole::Services => {
-            let services = item(mtm, "Services", None, "");
-            let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Services"));
+            let services = item(mtm, tr!("Services"), None, "");
+            let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(tr!("Services")));
             services.setSubmenu(Some(&menu));
             NSApplication::sharedApplication(mtm).setServicesMenu(Some(&menu));
             return services;
         }
-        MenuRole::Hide => (format!("Hide {app_name}"), sel!(hide:), "h", cmd),
+        MenuRole::Hide => (tr!("Hide {app}", app = app_name), sel!(hide:), "h", cmd),
         MenuRole::HideOthers => {
-            ("Hide Others".into(), sel!(hideOtherApplications:), "h", cmd | NSEventModifierFlags::Option)
+            (tr!("Hide Others").into(), sel!(hideOtherApplications:), "h", cmd | NSEventModifierFlags::Option)
         }
-        MenuRole::ShowAll => ("Show All".into(), sel!(unhideAllApplications:), "", cmd),
-        MenuRole::Quit => (format!("Quit {app_name}"), sel!(terminate:), "q", cmd),
-        MenuRole::Undo => ("Undo".into(), sel!(undo:), "z", cmd),
-        MenuRole::Redo => ("Redo".into(), sel!(redo:), "z", cmd | NSEventModifierFlags::Shift),
-        MenuRole::Cut => ("Cut".into(), sel!(cut:), "x", cmd),
-        MenuRole::Copy => ("Copy".into(), sel!(copy:), "c", cmd),
-        MenuRole::Paste => ("Paste".into(), sel!(paste:), "v", cmd),
-        MenuRole::SelectAll => ("Select All".into(), sel!(selectAll:), "a", cmd),
-        MenuRole::CloseWindow => ("Close".into(), sel!(performClose:), "w", cmd),
-        MenuRole::Minimize => ("Minimize".into(), sel!(performMiniaturize:), "m", cmd),
-        MenuRole::Zoom => ("Zoom".into(), sel!(performZoom:), "", cmd),
-        MenuRole::BringAllToFront => ("Bring All to Front".into(), sel!(arrangeInFront:), "", cmd),
+        MenuRole::ShowAll => (tr!("Show All").into(), sel!(unhideAllApplications:), "", cmd),
+        MenuRole::Quit => (tr!("Quit {app}", app = app_name), sel!(terminate:), "q", cmd),
+        MenuRole::Undo => (tr!("Undo").into(), sel!(undo:), "z", cmd),
+        MenuRole::Redo => (tr!("Redo").into(), sel!(redo:), "z", cmd | NSEventModifierFlags::Shift),
+        MenuRole::Cut => (tr!("Cut").into(), sel!(cut:), "x", cmd),
+        MenuRole::Copy => (tr!("Copy").into(), sel!(copy:), "c", cmd),
+        MenuRole::Paste => (tr!("Paste").into(), sel!(paste:), "v", cmd),
+        MenuRole::SelectAll => (tr!("Select All").into(), sel!(selectAll:), "a", cmd),
+        MenuRole::CloseWindow => (tr!("Close").into(), sel!(performClose:), "w", cmd),
+        MenuRole::Minimize => (tr!("Minimize").into(), sel!(performMiniaturize:), "m", cmd),
+        MenuRole::Zoom => (tr!("Zoom").into(), sel!(performZoom:), "", cmd),
+        MenuRole::BringAllToFront => (tr!("Bring All to Front").into(), sel!(arrangeInFront:), "", cmd),
         MenuRole::ToggleFullScreen => {
-            ("Enter Full Screen".into(), sel!(toggleFullScreen:), "f", cmd | NSEventModifierFlags::Control)
+            (tr!("Enter Full Screen").into(), sel!(toggleFullScreen:), "f", cmd | NSEventModifierFlags::Control)
         }
         // The window's NSSplitViewController validates the item, retitling it Show Sidebar or
         // Hide Sidebar.
         MenuRole::ToggleSidebar => {
-            ("Show Sidebar".into(), sel!(toggleSidebar:), "s", cmd | NSEventModifierFlags::Control)
+            (tr!("Show Sidebar").into(), sel!(toggleSidebar:), "s", cmd | NSEventModifierFlags::Control)
         }
         MenuRole::Find => return find_menu(mtm),
         // The text area answers these through the responder chain; nd's text areas take the
         // keys themselves before the menu sees them.
-        MenuRole::Bold => ("Bold".into(), sel!(ndBold:), "b", cmd),
-        MenuRole::Italic => ("Italic".into(), sel!(ndItalic:), "i", cmd),
+        MenuRole::Bold => (tr!("Bold").into(), sel!(ndBold:), "b", cmd),
+        MenuRole::Italic => (tr!("Italic").into(), sel!(ndItalic:), "i", cmd),
     };
     let i = item(mtm, &title, Some(action), key);
     i.setKeyEquivalentModifierMask(mask);
@@ -197,16 +197,16 @@ fn role_item(mtm: MainThreadMarker, role: MenuRole, app_name: &str) -> Retained<
 /// `NSTextFinderAction`, carried in its tag.
 fn find_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
     let cmd = NSEventModifierFlags::Command;
-    let find = item(mtm, "Find", None, "");
-    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Find"));
+    let find = item(mtm, tr!("Find"), None, "");
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(tr!("Find")));
     // NSTextFinderAction: ShowFindInterface 1, NextMatch 2, PreviousMatch 3, SetSearchString 7,
     // ShowReplaceInterface 12.
     let entries: [(&str, &str, NSEventModifierFlags, isize); 5] = [
-        ("Find…", "f", cmd, 1),
-        ("Find and Replace…", "f", cmd | NSEventModifierFlags::Option, 12),
-        ("Find Next", "g", cmd, 2),
-        ("Find Previous", "g", cmd | NSEventModifierFlags::Shift, 3),
-        ("Use Selection for Find", "e", cmd, 7),
+        (tr!("Find…"), "f", cmd, 1),
+        (tr!("Find and Replace…"), "f", cmd | NSEventModifierFlags::Option, 12),
+        (tr!("Find Next"), "g", cmd, 2),
+        (tr!("Find Previous"), "g", cmd | NSEventModifierFlags::Shift, 3),
+        (tr!("Use Selection for Find"), "e", cmd, 7),
     ];
     for (title, key, mask, tag) in entries {
         let i = item(mtm, title, Some(sel!(performTextFinderAction:)), key);
@@ -405,9 +405,15 @@ pub fn menu_bar(mtm: MainThreadMarker, mut menus: Vec<Menu>, bindings: &[KeyBind
     if !menus.iter().any(|m| m.kind == MenuKind::App) {
         menus.insert(0, Menu::app([]));
     }
+    // An app's own menu titled File is its File menu, and one titled Edit its Edit menu, in English
+    // or in the language of the interface.
+    let is_file = |m: &Menu| m.kind == MenuKind::Normal && ["File", tr!("File")].contains(&m.title.as_ref());
+    let is_edit = |m: &Menu| {
+        m.kind == MenuKind::Edit || (m.kind == MenuKind::Normal && ["Edit", tr!("Edit")].contains(&m.title.as_ref()))
+    };
     let has_close = |m: &Menu| m.items.iter().any(|i| matches!(i, MenuItem::Role(MenuRole::CloseWindow)));
     if !menus.iter().any(has_close) {
-        match menus.iter_mut().find(|m| m.kind == MenuKind::Normal && m.title.as_ref() == "File") {
+        match menus.iter_mut().find(|m| is_file(m)) {
             Some(file) => {
                 if !file.items.is_empty() {
                     file.items.push(MenuItem::Separator);
@@ -416,15 +422,13 @@ pub fn menu_bar(mtm: MainThreadMarker, mut menus: Vec<Menu>, bindings: &[KeyBind
             }
             None => {
                 let at = menus.iter().position(|m| m.kind == MenuKind::App).map_or(0, |i| i + 1);
-                menus.insert(at, Menu::new("File").items([MenuItem::Role(MenuRole::CloseWindow)]));
+                menus.insert(at, Menu::new(tr!("File")).items([MenuItem::Role(MenuRole::CloseWindow)]));
             }
         }
     }
-    // An app's own menu titled Edit is its Edit menu, as one titled File is its File menu.
-    let is_edit = |m: &Menu| m.kind == MenuKind::Edit || (m.kind == MenuKind::Normal && m.title.as_ref() == "Edit");
     if !menus.iter().any(is_edit) {
         let at = menus.iter().position(|m| m.kind == MenuKind::App).map_or(0, |i| i + 1);
-        let after_file = menus.get(at).is_some_and(|m| m.title.as_ref() == "File");
+        let after_file = menus.get(at).is_some_and(is_file);
         menus.insert(at + usize::from(after_file), Menu::edit([]));
     }
     if !menus.iter().any(|m| m.kind == MenuKind::Window) {

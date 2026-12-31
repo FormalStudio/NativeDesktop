@@ -127,7 +127,7 @@ impl LinuxHooks {
                 .id(control.name())
                 .group(control.name())
                 .role(gpui::Role::Button)
-                .aria_label(control.name())
+                .aria_label(control.label())
                 .p(px(m.margin))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

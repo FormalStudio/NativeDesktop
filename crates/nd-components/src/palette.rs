@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nd_core::semantic::Role;
+use nd_core::tr;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{SemanticAction, SemanticPart, Semantics, WidgetSemantics};
 use nd_ui::{Key, NativeElement, StyleRefinement};
@@ -204,7 +205,7 @@ impl WidgetSemantics for CommandPaletteProps {
     /// its own. The box's value shows a completion the first row offers after a `|`
     /// (`tri|p to Lisbon`).
     fn semantics(&self) -> Semantics {
-        let name = self.placeholder.as_ref().map_or_else(|| "Command Palette".to_owned(), |s| s.to_string());
+        let name = self.placeholder.as_ref().map_or_else(|| tr!("Command Palette").to_owned(), |s| s.to_string());
         let completion = self
             .items
             .first()

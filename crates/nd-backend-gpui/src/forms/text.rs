@@ -18,8 +18,8 @@ use std::rc::Rc;
 
 use nd_adwaita::field;
 use nd_components::forms::*;
-use nd_core::NodeId;
 use nd_core::paste::Held;
+use nd_core::{NodeId, tr};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, App, Bounds, ClipboardItem, CursorStyle, ElementId, FocusHandle, GlobalElementId, InspectorElementId,
@@ -1896,7 +1896,7 @@ fn peek_button(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>) -> impl IntoE
     div()
         .id("peek")
         .role(gpui::Role::Button)
-        .aria_label("Show password")
+        .aria_label(tr!("Show password"))
         .flex()
         .flex_none()
         .items_center()
@@ -1979,7 +1979,7 @@ pub(crate) fn text_field(
             let editor = editor.clone();
             move |cx: &mut App| editor.borrow_mut().give(SharedString::default(), None, cx)
         };
-        field = field.child(edge_button(&ctl, "clear", Glyph::Clear, "Clear".into(), clear, p.enabled));
+        field = field.child(edge_button(&ctl, "clear", Glyph::Clear, tr!("Clear").into(), clear, p.enabled));
     }
     // PasswordBox's reveal button, while the field has focus and text: held, it shows the text.
     if p.field == FieldStyle::Secure && look.password_peek && ctl.focused && !p.text.is_empty() && p.enabled {

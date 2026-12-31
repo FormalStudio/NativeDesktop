@@ -14,8 +14,8 @@ use nd_components::media::{
     LyricClicked, LyricRow, LyricRowKind, LyricsFollowChanged, LyricsModel, LyricsProps, SCROLL, SCROLL_CURVE,
     UNLIT_SCALE, anchor_y, follow_offset, interlude_fill, row_depth, word_fill,
 };
-use nd_core::Size;
 use nd_core::time::Instant;
+use nd_core::{Size, tr};
 use nd_theme::Theme;
 use nd_ui::events::Emit;
 use objc2::msg_send;
@@ -66,7 +66,7 @@ impl CustomWidget for LyricsWidget {
         let resync = NSButton::new(mtm);
         resync.setImage(crate::icons::symbol("locate-fixed").as_deref());
         resync.setBezelStyle(NSBezelStyle::Push);
-        resync.setToolTip(Some(&NSString::from_str("Follow the song")));
+        resync.setToolTip(Some(&NSString::from_str(tr!("Follow the song"))));
         resync.setHidden(true);
         view.addSubview(&resync);
         let empty = super::seek::text_layer(false);

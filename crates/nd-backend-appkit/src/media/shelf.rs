@@ -14,7 +14,7 @@ use std::rc::{Rc, Weak};
 
 use block2::RcBlock;
 use nd_components::media::{ShelfArrows, ShelfProps, ShelfScrolled, scroll_target, snap_offset};
-use nd_core::Rect;
+use nd_core::{Rect, tr};
 use nd_theme::Theme;
 use nd_ui::events::Emit;
 use nd_ui::semantics::{ActionError, SemanticAction};
@@ -125,8 +125,8 @@ impl CustomWidget for ShelfWidget {
             view.addSubview(&b);
             b
         };
-        let back = arrow("chevron-left", "Back");
-        let forward = arrow("chevron-right", "Forward");
+        let back = arrow("chevron-left", tr!("Back"));
+        let forward = arrow("chevron-right", tr!("Forward"));
         let inner = Rc::new(ShelfInner {
             view,
             scroll,

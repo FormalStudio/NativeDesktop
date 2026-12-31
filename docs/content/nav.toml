@@ -38,6 +38,7 @@ pages = [
   "guides/system",
   "guides/live-activities",
   "guides/settings-and-config",
+  "guides/translation",
   "guides/packaging",
   "guides/web",
 ]

@@ -11,6 +11,7 @@
 use std::rc::Rc;
 
 use crate::controls::ButtonExt;
+use nd_core::tr;
 use nd_gpui::gpui::{black, white};
 use nd_ui::Role;
 use nd_ui::prelude::*;
@@ -120,8 +121,8 @@ impl IntoElement for ArtworkActions {
         let play = play.map(|f| move |_: &TapEvent, w: &mut Window, cx: &mut App| f(w, cx));
         if compact {
             let (glyph, name) = match now_playing {
-                Some(true) => (Icon::Pause, "Pause"),
-                _ => (Icon::Play, "Play"),
+                Some(true) => (Icon::Pause, tr!("Pause")),
+                _ => (Icon::Play, tr!("Play")),
             };
             let glyph = icon(glyph, ROW_GLYPH).text_color(white());
             let glyph = reveal(div().id(child("play")).role(Role::Button, name).child(glyph));
@@ -139,7 +140,7 @@ impl IntoElement for ArtworkActions {
         }
         let more = menu.map(|build| {
             let key = child("more");
-            disc(key.clone(), "More", Icon::Ellipsis).on_tap(move |_, window, cx| {
+            disc(key.clone(), tr!("More"), Icon::Ellipsis).on_tap(move |_, window, cx| {
                 let menu = build(ContextMenu::default(), window, cx);
                 let Some((node, frame)) = cx.node_with_id(window.id(), &key) else { return };
                 let below = frame.map_or(DISC, |f| f.size.height);
@@ -158,7 +159,7 @@ impl IntoElement for ArtworkActions {
                     .p(px(INSET))
                     .justify_between()
                     .child(match play {
-                        Some(play) => disc(child("play"), "Play", Icon::Play).on_tap(play),
+                        Some(play) => disc(child("play"), tr!("Play"), Icon::Play).on_tap(play),
                         None => div().id(child("play")),
                     })
                     .children(more),
@@ -179,5 +180,5 @@ pub fn hover_menu_button(
     div()
         .flex_none()
         .reveal_on_hover(group)
-        .child(crate::controls::menu_button(id, Icon::Ellipsis, build).tooltip("More"))
+        .child(crate::controls::menu_button(id, Icon::Ellipsis, build).tooltip(tr!("More")))
 }

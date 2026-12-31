@@ -16,6 +16,7 @@ use nd_components::{
     CommandPaletteProps, FieldSelection, PALETTE, PaletteEvent, PaletteItem, PaletteKey, PaletteModel,
     emit_palette_event,
 };
+use nd_core::tr;
 use nd_ui::events::Emit;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -933,7 +934,7 @@ impl Palette {
         }
         card.setAccessibilityElement(true);
         card.setAccessibilityRole(Some(unsafe { NSAccessibilityGroupRole }));
-        let label = self.placeholder.borrow().clone().unwrap_or_else(|| "Command Palette".into());
+        let label = self.placeholder.borrow().clone().unwrap_or_else(|| tr!("Command Palette").into());
         card.setAccessibilityLabel(Some(&NSString::from_str(&label)));
         backdrop.addSubview(&card);
 
@@ -1010,7 +1011,7 @@ impl Palette {
             table.setTarget(Some(&self.source));
             table.setAction(Some(sel!(rowClicked:)));
         }
-        table.setAccessibilityLabel(Some(&NSString::from_str("Results")));
+        table.setAccessibilityLabel(Some(&NSString::from_str(tr!("Results"))));
 
         let scroll = NSScrollView::new(mtm);
         scroll.setHasVerticalScroller(true);

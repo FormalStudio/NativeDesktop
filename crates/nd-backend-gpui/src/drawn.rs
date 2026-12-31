@@ -12,7 +12,7 @@ use nd_components::{
     ToolbarTabProps,
 };
 use nd_components::{PANE_MIN_WIDTH, PaneCollapsed, REVEAL_EDGE, SidebarRevealed};
-use nd_core::NodeId;
+use nd_core::{NodeId, tr};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Refineable,
@@ -1059,8 +1059,13 @@ impl Build<'_> {
     ) -> Option<AnyElement> {
         let theme = self.theme();
         let tip = props::<ToolbarItemProps>(node)?.tooltip.as_ref().or(search.tooltip.as_ref());
-        let name =
-            search.label.as_ref().or(tip).or(search.placeholder.as_ref()).cloned().unwrap_or_else(|| "Search".into());
+        let name = search
+            .label
+            .as_ref()
+            .or(tip)
+            .or(search.placeholder.as_ref())
+            .cloned()
+            .unwrap_or_else(|| tr!("Search").into());
         Some(
             search_toggle(
                 id,
@@ -1592,9 +1597,9 @@ impl Build<'_> {
             // The title row's own press starts a window move.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .role(gpui::Role::Button)
-            .aria_label("Toggle Sidebar")
+            .aria_label(tr!("Toggle Sidebar"))
             .aria_expanded(expanded)
-            .map(|button| crate::overlay::hover_tip(button, theme, "Toggle Sidebar".into()))
+            .map(|button| crate::overlay::hover_tip(button, theme, tr!("Toggle Sidebar").into()))
             .on_click(move |_, window, cx| {
                 if let Some(scaffold) = scaffold {
                     backend.toggle_pane(scaffold);

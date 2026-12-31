@@ -21,7 +21,7 @@ use nd_components::forms::TextStyle;
 use nd_components::services::AlertCallback;
 use nd_components::{AboutPanel, Alert, AlertPresentation, AlertResponse, ButtonRole};
 use nd_core::semantic::{Role, SemanticNode};
-use nd_core::{NodeId, Rect, WindowId};
+use nd_core::{NodeId, Rect, WindowId, tr};
 use nd_gpui::gpui::prelude::FluentBuilder;
 use nd_gpui::gpui::{
     self, AnyElement, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke,
@@ -95,7 +95,7 @@ pub enum DialogInput {
 /// has none.
 fn buttons(alert: &Alert) -> Vec<(SharedString, ButtonRole)> {
     if alert.buttons.is_empty() {
-        return vec![("OK".into(), ButtonRole::Default)];
+        return vec![(tr!("OK").into(), ButtonRole::Default)];
     }
     alert.buttons.iter().map(|b| (b.label.clone(), b.role)).collect()
 }
@@ -540,7 +540,7 @@ pub fn about_view(
     let mut close = div()
         .id("nd-about-close")
         .role(gpui::Role::Button)
-        .aria_label("Close")
+        .aria_label(tr!("Close"))
         .absolute()
         .size(about_close_size(theme))
         .flex()
@@ -578,7 +578,7 @@ pub fn about_view(
     if let Some(on_input) = on_input.clone() {
         close = close.on_click(move |_, window, cx| on_input(DialogInput::Close, window, cx));
     }
-    let label: SharedString = if name.is_empty() { "About".into() } else { format!("About {name}").into() };
+    let label: SharedString = if name.is_empty() { tr!("About").into() } else { tr!("About {app}", app = name).into() };
     let card = card(theme, grid, ABOUT_WIDTH, viewport, label).role(gpui::Role::Dialog).child(column).child(close);
     layer(theme, viewport, focus, on_input, Some(card.into_any_element()), marks)
 }
@@ -765,7 +765,7 @@ fn content_dialog_about(
     let under = [dialog.scrim, dialog.top];
     marks.fill("about", dialog.top, &[dialog.scrim]);
     let name = about.name.clone().unwrap_or_default();
-    let label: SharedString = if name.is_empty() { "About".into() } else { format!("About {name}").into() };
+    let label: SharedString = if name.is_empty() { tr!("About").into() } else { tr!("About {app}", app = name).into() };
     let (size, weight, _) = look.type_of(TextStyle::Title2);
     marks.text(&label, theme.text.primary, &under, size, weight);
     let mut content = div().flex().flex_col().gap(theme.spacing.sm).child(left_line(
@@ -776,8 +776,8 @@ fn content_dialog_about(
     ));
     if let Some(version) = &about.version {
         let text: SharedString = match &about.build {
-            Some(build) => format!("Version {version} ({build})").into(),
-            None => format!("Version {version}").into(),
+            Some(build) => tr!("Version {version} ({build})", version = version, build = build).into(),
+            None => tr!("Version {version}", version = version).into(),
         };
         let (size, weight, _) = look.type_of(TextStyle::Body);
         marks.text(&text, theme.text.secondary, &under, size, weight);
@@ -816,8 +816,16 @@ fn content_dialog_about(
         marks.text(copyright, theme.text.secondary, &under, size, weight);
         content = content.child(left_line(copyright.clone(), TextStyle::Footnote, theme.text.secondary, &look));
     }
-    let mut close =
-        dialog.button(theme, &look, "nd-about-close".into(), &SharedString::from("Close"), false, false, false, marks);
+    let mut close = dialog.button(
+        theme,
+        &look,
+        "nd-about-close".into(),
+        &SharedString::from(tr!("Close")),
+        false,
+        false,
+        false,
+        marks,
+    );
     if let Some(on_input) = on_input.clone() {
         close = close.on_click(move |_, window, cx| on_input(DialogInput::Close, window, cx));
     }
@@ -1007,7 +1015,7 @@ impl GpuiBackend {
         let d = self.dialogs.borrow();
         Some(match &d.top(window)?.content {
             Content::Alert { alert, .. } => alert.title.clone(),
-            Content::About(about) => about.name.clone().unwrap_or_else(|| "About".into()),
+            Content::About(about) => about.name.clone().unwrap_or_else(|| tr!("About").into()),
         })
     }
 

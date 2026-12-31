@@ -22,6 +22,7 @@ use nd_components::{
     SourceActivated, SourceCollapsed, SourceExpanded, SourceIndex, SourceMenuRequested, SourceMiddleClicked,
     SourceNode, SourceSelected, SourceTreeProps,
 };
+use nd_core::tr;
 use nd_ui::events::Emit;
 use nd_ui::prelude::SharedString;
 use nd_ui::{DragItem, DragPoint, DragSource, DropSlot, GesturePhase};
@@ -711,7 +712,10 @@ impl NdSourceCell {
                 .constraintEqualToAnchor_multiplier(&iv.meter.widthAnchor(), f64::from(fraction.clamp(0., 1.)));
             width.setActive(true);
             *iv.meter_width.borrow_mut() = Some(width);
-            iv.meter.setAccessibilityLabel(Some(&NSString::from_str(&format!("{:.0}% used", fraction * 100.))));
+            iv.meter.setAccessibilityLabel(Some(&NSString::from_str(&tr!(
+                "{percent}% used",
+                percent = (fraction * 100.).round()
+            ))));
         }
         let badge = node.badge.as_deref().filter(|_| !node.section);
         iv.badge.setStringValue(&NSString::from_str(badge.unwrap_or("")));

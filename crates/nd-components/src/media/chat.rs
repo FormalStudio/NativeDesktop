@@ -12,6 +12,7 @@
 
 use std::panic::Location;
 
+use nd_core::tr;
 use nd_theme::FillRole;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{Semantics, WidgetSemantics};
@@ -221,8 +222,8 @@ pub struct ChatBubbleKind;
 impl WidgetSemantics for ChatBubbleProps {
     fn semantics(&self) -> Semantics {
         let who = match self.side {
-            BubbleSide::Sent => "Sent",
-            BubbleSide::Received => "Received",
+            BubbleSide::Sent => tr!("Sent"),
+            BubbleSide::Received => tr!("Received"),
         };
         let mut value = who.to_owned();
         for r in &self.reactions {
@@ -393,8 +394,8 @@ impl WidgetSemantics for AvatarProps {
         let name = match names.as_slice() {
             [] => String::new(),
             [one] => (*one).to_owned(),
-            [a, b] => format!("{a} and {b}"),
-            [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+            [a, b] => tr!("{a} and {b}", a = a, b = b),
+            [a, b, rest @ ..] => tr!("{a}, {b} and {count} more", a = a, b = b, count = rest.len()),
         };
         Semantics::new(Role::Image, name).enabled(self.enabled)
     }

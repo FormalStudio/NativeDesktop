@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use emojis::{Emoji, EmojiVersion, Group, SkinTone};
 use nd_components::Icon;
+use nd_core::tr;
 use nd_gpui::gpui::{
     self, Anchor, AnyElement, App, ElementId, InteractiveElement, IntoElement, Keystroke, MouseDownEvent,
     ParentElement, Pixels, Point, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
@@ -52,16 +53,16 @@ pub(crate) const TABS: [Tab; 10] = [
 impl Tab {
     fn title(self) -> &'static str {
         match self {
-            Tab::Recent => "Recently Used",
-            Tab::Group(Group::SmileysAndEmotion) => "Smileys & Emotion",
-            Tab::Group(Group::PeopleAndBody) => "People & Body",
-            Tab::Group(Group::AnimalsAndNature) => "Animals & Nature",
-            Tab::Group(Group::FoodAndDrink) => "Food & Drink",
-            Tab::Group(Group::TravelAndPlaces) => "Travel & Places",
-            Tab::Group(Group::Activities) => "Activities",
-            Tab::Group(Group::Objects) => "Objects",
-            Tab::Group(Group::Symbols) => "Symbols",
-            Tab::Group(Group::Flags) => "Flags",
+            Tab::Recent => tr!("Recently Used"),
+            Tab::Group(Group::SmileysAndEmotion) => tr!("Smileys & Emotion"),
+            Tab::Group(Group::PeopleAndBody) => tr!("People & Body"),
+            Tab::Group(Group::AnimalsAndNature) => tr!("Animals & Nature"),
+            Tab::Group(Group::FoodAndDrink) => tr!("Food & Drink"),
+            Tab::Group(Group::TravelAndPlaces) => tr!("Travel & Places"),
+            Tab::Group(Group::Activities) => tr!("Activities"),
+            Tab::Group(Group::Objects) => tr!("Objects"),
+            Tab::Group(Group::Symbols) => tr!("Symbols"),
+            Tab::Group(Group::Flags) => tr!("Flags"),
         }
     }
 
@@ -547,7 +548,7 @@ pub(crate) fn popover(
 
     let search = {
         let empty = picker.query.is_empty();
-        let text: SharedString = if empty { "Search Emoji".into() } else { picker.query.clone().into() };
+        let text: SharedString = if empty { tr!("Search Emoji").into() } else { picker.query.clone().into() };
         div()
             .id("nd-emoji-search")
             .flex_1()
@@ -563,7 +564,7 @@ pub(crate) fn popover(
             .border_2()
             .border_color(look.focus_ring)
             .role(gpui::Role::SearchInput)
-            .aria_label("Search Emoji")
+            .aria_label(tr!("Search Emoji"))
             .when(picker.highlight.is_none() && picker.tone_hot.is_none(), |d| d.aria_focused())
             .aria_value(picker.query.clone())
             .child(glyph(Glyph::Search, look.icon_size, look.secondary_text, look.glyph_stroke))
@@ -597,7 +598,7 @@ pub(crate) fn popover(
             .hover(move |s| s.bg(look.fill_hover))
             .when(picker.tones_open, |d| d.bg(look.fill_active))
             .role(gpui::Role::Button)
-            .aria_label("Skin Tone")
+            .aria_label(tr!("Skin Tone"))
             .aria_expanded(picker.tones_open)
             .child(hand(picker.tone))
             .on_click(move |_, window, _| {
@@ -671,12 +672,12 @@ pub(crate) fn popover(
         )
     });
 
-    let title = if picker.query.is_empty() { picker.tab.title() } else { "Search Results" };
+    let title = if picker.query.is_empty() { picker.tab.title() } else { tr!("Search Results") };
     let heading = div().text_size(look.text_size * 0.85).text_color(look.secondary_text).child(title);
 
     let items = picker.items.clone();
     let grid: AnyElement = if items.is_empty() {
-        let empty = if picker.query.is_empty() { "No Recent Emoji" } else { "No Emoji Found" };
+        let empty = if picker.query.is_empty() { tr!("No Recent Emoji") } else { tr!("No Emoji Found") };
         div()
             .w(width)
             .h(px(CELL * ROWS as f32))
@@ -789,7 +790,7 @@ pub(crate) fn popover(
         .id("nd-emoji-picker")
         .occlude()
         .role(gpui::Role::Dialog)
-        .aria_label("Emoji")
+        .aria_label(tr!("Emoji"))
         .p(look.popover_inset * 2.)
         .flex()
         .flex_col()
@@ -827,12 +828,12 @@ fn hand(tone: SkinTone) -> &'static str {
 
 fn tone_name(tone: SkinTone) -> &'static str {
     match tone {
-        SkinTone::Light => "Light Skin Tone",
-        SkinTone::MediumLight => "Medium-Light Skin Tone",
-        SkinTone::Medium => "Medium Skin Tone",
-        SkinTone::MediumDark => "Medium-Dark Skin Tone",
-        SkinTone::Dark => "Dark Skin Tone",
-        _ => "Default Skin Tone",
+        SkinTone::Light => tr!("Light Skin Tone"),
+        SkinTone::MediumLight => tr!("Medium-Light Skin Tone"),
+        SkinTone::Medium => tr!("Medium Skin Tone"),
+        SkinTone::MediumDark => tr!("Medium-Dark Skin Tone"),
+        SkinTone::Dark => tr!("Dark Skin Tone"),
+        _ => tr!("Default Skin Tone"),
     }
 }
 

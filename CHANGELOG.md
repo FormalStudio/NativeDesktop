@@ -5,6 +5,10 @@ and the one it moves to.
 
 ## Unreleased
 
+- `nd::texts::translate_with(f)` translates the texts nd writes into an app itself: menu bar items,
+  dialog buttons, tooltips and what a screen reader says. `nd::texts::ALL` lists them all, for a test
+  that none is missing. The minimize, maximize and close buttons nd draws are named with a capital
+  now, and the File and Edit menus are recognised by their translated titles too.
 - A sheet made with `sheet_layout` shows its title once on Linux: in its header bar, where GNOME's
   dialogs have it, and above the body where the desktop draws the frame itself. It asks for
   client-side decorations, and the title is the sheet's window title, so `window.open_sheet` needs

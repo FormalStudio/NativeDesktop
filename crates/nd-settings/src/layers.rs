@@ -35,7 +35,7 @@ pub enum LayerKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayerRef {
     pub kind: LayerKind,
-    /// The file, or the variable name for [`LayerKind::Env`].
+    /// The file, or the variable names for [`LayerKind::Env`].
     pub origin: Option<PathBuf>,
     pub label: String,
 }
@@ -358,8 +358,9 @@ fn env_table(ctx: &Context<'_>, schema: &SettingsSchema) -> Result<Option<(Layer
     if names.is_empty() {
         return Ok(None);
     }
-    let label = format!("environment ({})", names.join(", "));
-    Ok(Some((LayerRef { kind: LayerKind::Env, origin: None, label }, table)))
+    let names = names.join(", ");
+    let label = format!("environment ({names})");
+    Ok(Some((LayerRef { kind: LayerKind::Env, origin: Some(names.into()), label }, table)))
 }
 
 fn cli_table(ctx: &Context<'_>, schema: &SettingsSchema) -> Result<Option<(LayerRef, Table)>, LoadError> {

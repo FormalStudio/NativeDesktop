@@ -5,7 +5,7 @@
 
 use nd_components::{ShelfArrows, ShelfProps, ShelfScrolled, scroll_target, snap_offset};
 use nd_core::time::{Duration, Instant};
-use nd_core::{NodeId, Rect};
+use nd_core::{NodeId, Rect, tr};
 use nd_gpui::gpui::{
     self, AnyElement, App, DispatchPhase, ElementId, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
     ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
@@ -256,7 +256,7 @@ pub(super) fn shelf(
     let root = div().relative().w_full().min_w_0().child(scroller).child(tracker);
     #[cfg(target_os = "linux")]
     let root = root.children(b.overshoot(id, &p.style, window));
-    root.children((shows && back).then(|| arrow("back", Glyph::ChevronLeft, -1, "Scroll back")))
-        .children((shows && forward).then(|| arrow("forward", Glyph::ChevronRight, 1, "Scroll forward")))
+    root.children((shows && back).then(|| arrow("back", Glyph::ChevronLeft, -1, tr!("Scroll back"))))
+        .children((shows && forward).then(|| arrow("forward", Glyph::ChevronRight, 1, tr!("Scroll forward"))))
         .into_any_element()
 }

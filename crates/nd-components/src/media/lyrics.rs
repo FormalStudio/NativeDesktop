@@ -25,6 +25,7 @@
 use std::sync::Arc;
 
 use nd_core::time::{Duration, Instant};
+use nd_core::tr;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{Semantics, WidgetSemantics};
 use nd_ui::{Key, Role, StyleRefinement};
@@ -516,7 +517,7 @@ impl WidgetSemantics for LyricsProps {
         } else {
             String::new()
         };
-        Semantics::new(Role::List, "Lyrics").value(value).enabled(self.enabled)
+        Semantics::new(Role::List, tr!("Lyrics")).value(value).enabled(self.enabled)
     }
 }
 
@@ -529,7 +530,7 @@ pub fn lyrics_view(id: impl Into<SharedString>, lyrics: impl Into<Arc<Lyrics>>, 
         clock,
         duration: None,
         resync_after: None,
-        empty_text: "No lyrics for this song.".into(),
+        empty_text: tr!("No lyrics for this song.").into(),
         enabled: true,
         tooltip: None,
         style: StyleRefinement::default(),

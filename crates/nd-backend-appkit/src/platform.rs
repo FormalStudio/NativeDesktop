@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use nd_core::tr;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
@@ -159,7 +160,7 @@ fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     let quit = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("Quit"),
+            &NSString::from_str(tr!("Quit")),
             Some(sel!(terminate:)),
             &NSString::from_str("q"),
         )
@@ -169,11 +170,11 @@ fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     bar.addItem(&app_item);
 
     let file_item = NSMenuItem::new(mtm);
-    let file_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("File"));
+    let file_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(tr!("File")));
     let close = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("Close"),
+            &NSString::from_str(tr!("Close")),
             Some(sel!(performClose:)),
             &NSString::from_str("w"),
         )
@@ -183,11 +184,11 @@ fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     bar.addItem(&file_item);
 
     let view_item = NSMenuItem::new(mtm);
-    let view_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("View"));
+    let view_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(tr!("View")));
     let full_screen = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("Enter Full Screen"),
+            &NSString::from_str(tr!("Enter Full Screen")),
             Some(sel!(toggleFullScreen:)),
             &NSString::from_str("f"),
         )

@@ -45,6 +45,10 @@ harness = false
 name = "app_dispatch"
 harness = false
 
+[[test]]
+name = "translation"
+harness = false
+
 # Tier 2: the forms family mapped to AppKit's own controls, with echo and reentrancy checks.
 [[test]]
 name = "forms"

@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use nd_components::forms::*;
-use nd_core::NodeId;
+use nd_core::{NodeId, tr};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, App, CursorStyle, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
@@ -142,8 +142,8 @@ pub(crate) fn date_picker(
                 .flex_col()
                 .h_full()
                 .py(px(2.))
-                .child(arrow("later", Glyph::ChevronUp, "Later", 1))
-                .child(arrow("earlier", Glyph::ChevronDown, "Earlier", -1)),
+                .child(arrow("later", Glyph::ChevronUp, tr!("Later"), 1))
+                .child(arrow("earlier", Glyph::ChevronDown, tr!("Earlier"), -1)),
         );
         if p.enabled {
             let (sink, p2) = (ctl.sink.clone(), p.clone());
@@ -169,21 +169,26 @@ pub(crate) struct Month {
     value: Option<CivilDateTime>,
 }
 
-const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+fn weekdays() -> [&'static str; 7] {
+    [tr!("Mo"), tr!("Tu"), tr!("We"), tr!("Th"), tr!("Fr"), tr!("Sa"), tr!("Su")]
+}
+
+fn month_name(month: u8) -> &'static str {
+    match month {
+        1 => tr!("January"),
+        2 => tr!("February"),
+        3 => tr!("March"),
+        4 => tr!("April"),
+        5 => tr!("May"),
+        6 => tr!("June"),
+        7 => tr!("July"),
+        8 => tr!("August"),
+        9 => tr!("September"),
+        10 => tr!("October"),
+        11 => tr!("November"),
+        _ => tr!("December"),
+    }
+}
 
 fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
     let (ctl, month) = b.ctl(id, p.enabled, window, cx, Month::default);
@@ -222,16 +227,13 @@ fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx:
         .flex()
         .flex_row()
         .items_center()
-        .child(flip("previous", Glyph::ChevronLeft, "Previous month", -1))
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .justify_center()
-                .font_weight(FontWeight::BOLD)
-                .child(format!("{} {year}", MONTHS[usize::from(m - 1)])),
-        )
-        .child(flip("next", Glyph::ChevronRight, "Next month", 1));
+        .child(flip("previous", Glyph::ChevronLeft, tr!("Previous month"), -1))
+        .child(div().flex_1().flex().justify_center().font_weight(FontWeight::BOLD).child(tr!(
+            "{month} {year}",
+            month = month_name(m),
+            year = year
+        )))
+        .child(flip("next", Glyph::ChevronRight, tr!("Next month"), 1));
     let cell =
         |content: gpui::AnyElement| div().size(look.day_size).flex().items_center().justify_center().child(content);
     let first = days(year, m, 1);
@@ -254,12 +256,12 @@ fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx:
     } else {
         div()
     };
-    let mut grid = grid.flex().flex_col().child(div().flex().flex_row().children(WEEKDAYS.iter().map(|d| {
+    let mut grid = grid.flex().flex_col().child(div().flex().flex_row().children(weekdays().into_iter().map(|d| {
         cell(
             div()
                 .text_color(look.secondary_text)
                 .text_size(look.type_of(TextStyle::Caption1).0)
-                .child(*d)
+                .child(d)
                 .into_any_element(),
         )
     })));
@@ -279,7 +281,7 @@ fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx:
             let mut d = div()
                 .id(ElementId::Integer(n as u64))
                 .role(gpui::Role::Button)
-                .aria_label(SharedString::from(format!("{} {day}", MONTHS[usize::from(m - 1)])))
+                .aria_label(SharedString::from(tr!("{month} {day}", month = month_name(m), day = day)))
                 .aria_selected(selected)
                 .size(look.day_size)
                 .flex()
@@ -519,7 +521,7 @@ pub(crate) fn color_well(
                 })
         });
         let palette = div().flex().flex_row().flex_wrap().w(px(5. * 30.)).children(swatches);
-        let hex_field = line(&part, &editor, &f).w(px(5. * 30.)).aria_label("Hex").on_key_down(escape);
+        let hex_field = line(&part, &editor, &f).w(px(5. * 30.)).aria_label(tr!("Hex")).on_key_down(escape);
         root = root.child(popover(
             b,
             id,

@@ -13,6 +13,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use nd_core::tr;
 use nd_theme::Preset;
 use nd_ui::StyleRefinement;
 use nd_ui::prelude::*;
@@ -72,7 +73,7 @@ impl Attachment {
         let id: SharedString = id.into();
         let ext = pasted.mime.strip_prefix("image/").unwrap_or("png");
         Self {
-            name: format!("Pasted image.{ext}").into(),
+            name: tr!("Pasted image.{extension}", extension = ext).into(),
             // Keyed by content: ids restart with every new draft, and the decode cache outlives it.
             preview: Some(ImageSource::bytes(
                 format!("pasted:{:016x}:{}", fnv1a_bytes(&pasted.bytes), pasted.bytes.len()),
@@ -186,11 +187,11 @@ pub fn composer(id: impl Into<SharedString>, draft: &Draft) -> Composer {
     Composer {
         id: id.into(),
         draft: draft.clone(),
-        placeholder: "Message".into(),
+        placeholder: tr!("Message").into(),
         enabled: true,
         attach: true,
         send_icon: Icon::CircleArrowUp,
-        send_tooltip: "Send".into(),
+        send_tooltip: tr!("Send").into(),
         send_fill: None,
         on_event: None,
         style: StyleRefinement::default(),
@@ -271,7 +272,7 @@ impl IntoElement for Composer {
                 None => label("\u{1f4ce}").text_style(TextStyle::Title3).into_any_element(),
             };
             let remove = icon_button(child(&format!("remove.{}", a.id)), Icon::X)
-                .tooltip(format!("Remove {}", a.name))
+                .tooltip(tr!("Remove {name}", name = a.name))
                 .on_click({
                     let f = send(ComposerEvent::Remove(a.id.clone()));
                     move |_, w, cx| f(w, cx)
@@ -317,15 +318,16 @@ impl IntoElement for Composer {
             }
         };
         let attach_button = attach.then(|| {
-            square(icon_button(child("attach"), Icon::Plus)).tooltip("Attach Files").disabled(!enabled).on_click({
+            square(icon_button(child("attach"), Icon::Plus)).tooltip(tr!("Attach Files")).disabled(!enabled).on_click({
                 let f = send(ComposerEvent::Attach);
                 move |_, w, cx| f(w, cx)
             })
         });
-        let emoji = square(icon_button(child("emoji"), Icon::Smile)).tooltip("Emoji").disabled(!enabled).on_click({
-            let f = send(ComposerEvent::EmojiPicker);
-            move |_, w, cx| f(w, cx)
-        });
+        let emoji =
+            square(icon_button(child("emoji"), Icon::Smile)).tooltip(tr!("Emoji")).disabled(!enabled).on_click({
+                let f = send(ComposerEvent::EmojiPicker);
+                move |_, w, cx| f(w, cx)
+            });
         // Only a message that can go shows the send button, a filled arrow in the accent (or the
         // app's fill), as in Messages; Return sends either way.
         let has_send = enabled && draft.can_send();

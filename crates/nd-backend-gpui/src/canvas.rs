@@ -2,7 +2,7 @@
 //! in-canvas window occludes what is under it, so a press on it never reaches the window below;
 //! a sheet's scrim covers the whole canvas, as a modal dialog does.
 
-use nd_core::Size;
+use nd_core::{Size, tr};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
@@ -83,7 +83,7 @@ pub fn floating(
             div()
                 .id(("nd-canvas-close", index))
                 .role(gpui::Role::Button)
-                .aria_label("Close")
+                .aria_label(tr!("Close"))
                 .w(px(24.))
                 .h(px(24.))
                 .rounded(px(6.))
@@ -169,7 +169,7 @@ impl MenuBar {
                         rows(menu.items, out);
                     }
                     nd_components::MenuItem::Role(nd_components::MenuRole::ToggleSidebar) => out.push(Some(Entry {
-                        label: "Show or Hide Sidebar".into(),
+                        label: tr!("Show or Hide Sidebar").into(),
                         action: Some(Box::new(nd_ui::actions::ToggleSidebar)),
                         enabled: true,
                         checked: false,

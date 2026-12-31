@@ -14,8 +14,8 @@ use nd_components::{
     LIT_SCALE, LIT_SCALE_CURVE, LyricClicked, LyricRowKind, LyricsFollowChanged, LyricsModel, LyricsProps, SCROLL,
     SCROLL_CURVE, TextStyle, UNLIT_SCALE, anchor_y, bezier, follow_offset, interlude_fill, row_depth, word_fill,
 };
-use nd_core::NodeId;
 use nd_core::time::{Duration, Instant};
+use nd_core::{NodeId, tr};
 use nd_gpui::gpui::{
     self, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px,
@@ -199,8 +199,12 @@ pub(super) fn lyrics(
     drop(s);
 
     let (size, weight, line) = look.type_of(TextStyle::Title2);
-    let mut root =
-        div().id(ElementId::Integer(id.0)).role(gpui::Role::List).aria_label("Lyrics").relative().overflow_hidden();
+    let mut root = div()
+        .id(ElementId::Integer(id.0))
+        .role(gpui::Role::List)
+        .aria_label(tr!("Lyrics"))
+        .relative()
+        .overflow_hidden();
     if rows.is_empty() {
         let ink = theme.text.secondary;
         marks.text(&p.empty_text, ink, &[], look.text_size, FontWeight::NORMAL);
@@ -420,7 +424,7 @@ pub(super) fn lyrics(
             div()
                 .id("resync")
                 .role(gpui::Role::Button)
-                .aria_label("Follow playback")
+                .aria_label(tr!("Follow playback"))
                 .absolute()
                 .right(px(12.))
                 .bottom(px(12.))

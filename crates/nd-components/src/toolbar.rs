@@ -5,6 +5,7 @@
 
 use std::panic::Location;
 
+use nd_core::tr;
 use nd_ui::prelude::*;
 use nd_ui::{ContainerElement, Key, NativeElement, StyleRefinement};
 
@@ -105,7 +106,7 @@ pub fn system_item(item: SystemItem) -> AnyElement {
 
 impl nd_ui::semantics::WidgetSemantics for SystemItemProps {
     fn semantics(&self) -> nd_ui::semantics::Semantics {
-        nd_ui::semantics::Semantics::new(nd_ui::Role::Button, "Toggle Sidebar")
+        nd_ui::semantics::Semantics::new(nd_ui::Role::Button, tr!("Toggle Sidebar"))
     }
 }
 
@@ -248,7 +249,7 @@ impl Toolbar {
             menu.items = crate::menu::primary_menu_items();
             menu
         });
-        self.item(crate::controls::ButtonExt::tooltip(button, "Main Menu"))
+        self.item(crate::controls::ButtonExt::tooltip(button, tr!("Main Menu")))
     }
 
     #[track_caller]

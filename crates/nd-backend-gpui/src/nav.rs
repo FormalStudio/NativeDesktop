@@ -25,7 +25,7 @@ use nd_components::{
     PaletteModel, SourceIndex, SourceTreeProps, TOAST, Toast, ToastOverlayProps, ToastQueue,
 };
 use nd_core::paste::Held;
-use nd_core::{NodeId, WindowId};
+use nd_core::{NodeId, WindowId, tr};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, Animation, AnimationExt, AnyElement, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement,
@@ -377,7 +377,7 @@ fn palette_at(
     let list = div()
         .id("nd-palette-results")
         .role(gpui::Role::ListBox)
-        .aria_label("Results")
+        .aria_label(tr!("Results"))
         .flex()
         .flex_col()
         .max_h(px(m.max_list_height))
@@ -470,7 +470,7 @@ fn palette_at(
     let mut card = div()
         .id("nd-palette-card")
         .role(gpui::Role::Dialog)
-        .aria_label(placeholder.unwrap_or("Command Palette").to_owned())
+        .aria_label(placeholder.unwrap_or(tr!("Command Palette")).to_owned())
         .absolute()
         .left(px(field_strip.origin.x))
         .top(px(field_strip.origin.y))
@@ -1589,7 +1589,7 @@ fn adw_toast(
         body = body.child(action);
     }
     marks.fill("toast close", ink, &under);
-    let close = div().id("nd-toast-close").role(gpui::Role::Button).aria_label("Dismiss");
+    let close = div().id("nd-toast-close").role(gpui::Role::Button).aria_label(tr!("Dismiss"));
     let mut close = filled(notice::close(close, ink), osd.button(true), &Pointer::Own);
     if let Some(on_input) = on_input.clone() {
         close = close.on_click(press(on_input, || ToastInput::Body));

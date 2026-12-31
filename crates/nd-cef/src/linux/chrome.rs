@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use cef::{BrowserSettings, CefString, Client, RequestContext, RuntimeStyle, WindowInfo, browser_host_create_browser};
+use nd_core::tr;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
@@ -531,7 +532,7 @@ pub(crate) fn name_devtools(page: u64, window: Window) {
     };
     let name = class.split(|b| *b == 0).nth(1).unwrap_or_default();
     let app = String::from_utf8_lossy(name.rsplit(|b| *b == b'.').next().unwrap_or(name)).into_owned();
-    let title = format!("{app} DevTools");
+    let title = tr!("{app} DevTools", app = app);
     let utf8 = x.conn.intern_atom(false, b"UTF8_STRING").ok().and_then(|c| c.reply().ok()).map(|r| r.atom);
     let net_name = x.conn.intern_atom(false, b"_NET_WM_NAME").ok().and_then(|c| c.reply().ok()).map(|r| r.atom);
     let _ = x.conn.change_property8(PropMode::REPLACE, window, AtomEnum::WM_CLASS, AtomEnum::STRING, &class);

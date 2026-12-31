@@ -2,6 +2,7 @@
 
 use nd_components::{PlaybackClock, VideoProgress, volume_icon};
 use nd_core::time::Duration;
+use nd_core::tr;
 use nd_ui::Bezel;
 
 use super::{Preview, control, look};
@@ -129,7 +130,7 @@ pub(super) fn controls(
         let button = icon_button(id, glyph).bezel(Bezel::Borderless).tooltip(name);
         control(button, true, cx, move |this, _, cx| this.ask(what, cx)).into_any_element()
     };
-    let (glyph, name) = if t.playing { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") };
+    let (glyph, name) = if t.playing { (Icon::Pause, tr!("Pause")) } else { (Icon::Play, tr!("Play")) };
     let play = press("nd-preview-play", glyph, name, Ask::Play(!t.playing));
     let seek = div()
         .flex_1()
@@ -142,7 +143,7 @@ pub(super) fn controls(
             }),
         ))
         .into_any_element();
-    let mute = if loud.heard() == 0. { "Unmute" } else { "Mute" };
+    let mute = if loud.heard() == 0. { tr!("Unmute") } else { tr!("Mute") };
     let mut sound = vec![press("nd-preview-mute", volume_icon(loud.volume, loud.muted), mute, Ask::Mute(!loud.muted))];
     if !narrow {
         sound.push(
@@ -152,14 +153,15 @@ pub(super) fn controls(
                 .child(
                     slider("nd-preview-volume", loud.heard())
                         .small()
-                        .label("Volume")
+                        .label(tr!("Volume"))
                         .on_change(cx.listener(|this, e: &SliderChanged, _, cx| this.ask(Ask::Volume(e.value), cx))),
                 )
                 .into_any_element(),
         );
     }
     let fullscreen = fullscreen.map(|on| {
-        let (glyph, name) = if on { (Icon::Minimize, "Leave fullscreen") } else { (Icon::Maximize, "Fullscreen") };
+        let (glyph, name) =
+            if on { (Icon::Minimize, tr!("Leave fullscreen")) } else { (Icon::Maximize, tr!("Fullscreen")) };
         press("nd-preview-fullscreen", glyph, name, Ask::Fullscreen(!on))
     });
     let gap = cx.theme().spacing.xs;

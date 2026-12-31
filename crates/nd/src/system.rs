@@ -379,7 +379,7 @@ impl nd_components::services::ChromeServices for PlatformFileDialogs {
         options.multiple = dialog.multiple;
         if !dialog.extensions.is_empty() {
             let extensions: Vec<&str> = dialog.extensions.iter().map(|e| e.as_ref()).collect();
-            options = options.filter("Files", &extensions);
+            options = options.filter(nd_core::tr!("Files"), &extensions);
         }
         let parent = portal_parent(cx, window);
         let picked = async move {
@@ -402,7 +402,7 @@ impl nd_components::services::ChromeServices for PlatformFileDialogs {
         options.file_name = dialog.file_name.map(|n| n.to_string());
         if !dialog.extensions.is_empty() {
             let extensions: Vec<&str> = dialog.extensions.iter().map(|e| e.as_ref()).collect();
-            options = options.filter("Files", &extensions);
+            options = options.filter(nd_core::tr!("Files"), &extensions);
         }
         let parent = portal_parent(cx, window);
         let picked = async move {

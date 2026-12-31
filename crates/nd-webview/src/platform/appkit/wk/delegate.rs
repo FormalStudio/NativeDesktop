@@ -7,6 +7,7 @@ use std::ffi::c_void;
 use std::rc::Weak;
 
 use block2::{DynBlock, RcBlock};
+use nd_core::tr;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send};
@@ -303,7 +304,7 @@ define_class!(
             owner.report_security();
             owner.sync_state();
             if committed == "about:blank" && !requested.is_empty() && requested != "about:blank" {
-                owner.page.emit(LoadFailed { url: requested, error: "The address could not be loaded.".into() });
+                owner.page.emit(LoadFailed { url: requested, error: tr!("The address could not be loaded.").into() });
             }
         }
 
@@ -379,7 +380,7 @@ define_class!(
         fn alert(&self, _web: &WKWebView, message: &NSString, _frame: &WKFrameInfo, done: &DynBlock<dyn Fn()>) {
             let done = done.copy();
             match self.owner() {
-                Some(owner) => script_panel(&owner, "The page says", message, &["OK"], None, move |_| done.call(())),
+                Some(owner) => script_panel(&owner, tr!("The page says"), message, &[tr!("OK")], None, move |_| done.call(())),
                 None => done.call(()),
             }
         }
@@ -388,7 +389,7 @@ define_class!(
         fn confirm(&self, _web: &WKWebView, message: &NSString, _frame: &WKFrameInfo, done: &DynBlock<dyn Fn(Bool)>) {
             let done = done.copy();
             match self.owner() {
-                Some(owner) => script_panel(&owner, "Confirm", message, &["OK", "Cancel"], None, move |answer| {
+                Some(owner) => script_panel(&owner, tr!("Confirm"), message, &[tr!("OK"), tr!("Cancel")], None, move |answer| {
                     done.call((Bool::new(answer.is_some()),))
                 }),
                 None => done.call((Bool::NO,)),
@@ -409,9 +410,9 @@ define_class!(
             match self.owner() {
                 Some(owner) => script_panel(
                     &owner,
-                    "The page is asking for input",
+                    tr!("The page is asking for input"),
                     prompt,
-                    &["OK", "Cancel"],
+                    &[tr!("OK"), tr!("Cancel")],
                     Some(&initial),
                     move |answer| match answer {
                         Some(text) => {

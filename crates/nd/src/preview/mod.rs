@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use nd_core::WindowId;
+use nd_core::{WindowId, tr};
 use nd_preview::{Cancel, Content as Loaded, Tags};
 pub use nd_preview::{Data, Kind, Poster, Trouble, kind_of, mime_of};
 
@@ -876,13 +876,13 @@ fn size_for(item: Option<&Item>, over: nd_core::Size) -> nd_core::Size {
 /// What to tell of a file that is not shown.
 fn words_for(trouble: Trouble) -> &'static str {
     match trouble {
-        Trouble::NotOpened => "This file can\u{2019}t be opened",
-        Trouble::TooLarge => "This file is too large to show",
-        Trouble::Unsupported => "This kind of file isn\u{2019}t supported",
-        Trouble::Damaged => "This file is damaged",
-        Trouble::Locked => "This file is locked with a password",
-        Trouble::TooLong => "This file took too long to read",
-        Trouble::Ended => "Something went wrong while reading this file",
+        Trouble::NotOpened => tr!("This file can’t be opened"),
+        Trouble::TooLarge => tr!("This file is too large to show"),
+        Trouble::Unsupported => tr!("This kind of file isn’t supported"),
+        Trouble::Damaged => tr!("This file is damaged"),
+        Trouble::Locked => tr!("This file is locked with a password"),
+        Trouble::TooLong => tr!("This file took too long to read"),
+        Trouble::Ended => tr!("Something went wrong while reading this file"),
     }
 }
 
@@ -1056,13 +1056,11 @@ impl Preview {
                     .size_full()
                     .items_center()
                     .justify_center()
-                    .child(
-                        status_page("Couldn\u{2019}t load").compact().icon(Icon::File).description(why.clone()).child(
-                            button("nd-preview-retry", "Try again").on_click(
-                                cx.listener(move |this, _: &ClickEvent, _, cx| this.emit(Event::Retry(id.clone()), cx)),
-                            ),
+                    .child(status_page(tr!("Couldn’t load")).compact().icon(Icon::File).description(why.clone()).child(
+                        button("nd-preview-retry", tr!("Try again")).on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.emit(Event::Retry(id.clone()), cx)),
                         ),
-                    )
+                    ))
                     .into_any_element()
             }
             (Content::Absent, _) => self.waiting(item, None, theme),
@@ -1132,7 +1130,7 @@ impl Preview {
                     Some(part) => crate::prelude::progress(Some(part)).circular(),
                     None => spinner(),
                 };
-                look::bar(theme).p(theme.spacing.sm).child(ring.label("Loading"))
+                look::bar(theme).p(theme.spacing.sm).child(ring.label(tr!("Loading")))
             }))
             .into_any_element()
     }
@@ -1173,7 +1171,7 @@ impl Preview {
             .children(trouble.map(|t| line(words_for(t).into())))
             .when(trouble.is_some_and(Trouble::may_pass), |d| {
                 let id = item.id.clone();
-                let again = button(format!("nd-preview-again-{id}"), "Try again");
+                let again = button(format!("nd-preview-again-{id}"), tr!("Try again"));
                 d.child(again.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.again(&id, cx))))
             })
             .into_any_element()
@@ -1329,8 +1327,8 @@ impl Preview {
             control(button, true, cx, move |this, _, cx| this.turn(by, cx)).into_any_element()
         };
         vec![
-            turn("nd-preview-left", Icon::RotateCcw, "Rotate left", -1),
-            turn("nd-preview-right", Icon::RotateCw, "Rotate right", 1),
+            turn("nd-preview-left", Icon::RotateCcw, tr!("Rotate left"), -1),
+            turn("nd-preview-right", Icon::RotateCw, tr!("Rotate right"), 1),
         ]
     }
 
@@ -1346,7 +1344,7 @@ impl Preview {
             this.failed = None;
             cx.notify();
         });
-        Some(banner("nd-preview-failed", message.clone()).action("Dismiss").on_action(dismiss).into_any_element())
+        Some(banner("nd-preview-failed", message.clone()).action(tr!("Dismiss")).on_action(dismiss).into_any_element())
     }
 
     /// The controls over a video or a picture, that fade once the pointer rests.
@@ -1367,14 +1365,14 @@ impl Preview {
                 let mut row = self.turns(cx);
                 row.extend(look::divider(theme));
                 row.extend([
-                    zoom("nd-preview-zoom-out", Icon::Minus, "Zoom out", ZoomTo::Out),
+                    zoom("nd-preview-zoom-out", Icon::Minus, tr!("Zoom out"), ZoomTo::Out),
                     label(format!("{percent:.0}%"))
                         .id("nd-preview-zoom")
                         .text_size(theme.type_scale.footnote)
                         .text_center()
                         .w(theme.control.large * 1.5)
                         .into_any_element(),
-                    zoom("nd-preview-zoom-in", Icon::Plus, "Zoom in", ZoomTo::In),
+                    zoom("nd-preview-zoom-in", Icon::Plus, tr!("Zoom in"), ZoomTo::In),
                 ]);
                 row
             }
@@ -1463,9 +1461,9 @@ impl Preview {
     fn modes(&self, cx: &Context<Self>) -> Option<AnyElement> {
         self.page()?.source.as_ref()?;
         Some(
-            segmented("nd-preview-mode", ["Rendered", "Source"])
+            segmented("nd-preview-mode", [tr!("Rendered"), tr!("Source")])
                 .selected(usize::from(session(cx).source))
-                .label("Show")
+                .label(tr!("Show"))
                 .on_change(cx.listener(|_, e: &SelectChanged, _, cx| {
                     let source = e.index == 1;
                     remember(cx, |s| s.source = source);
@@ -1487,8 +1485,8 @@ impl Preview {
             .into_any_element()
         };
         vec![
-            step("nd-preview-previous", Icon::ChevronLeft, "Previous", -1, self.index > 0),
-            step("nd-preview-next", Icon::ChevronRight, "Next", 1, self.index + 1 < self.items.len()),
+            step("nd-preview-previous", Icon::ChevronLeft, tr!("Previous"), -1, self.index > 0),
+            step("nd-preview-next", Icon::ChevronRight, tr!("Next"), 1, self.index + 1 < self.items.len()),
         ]
     }
 
@@ -1547,7 +1545,11 @@ impl Preview {
                 .items_center()
                 .drag_out_files(self.carried(item))
                 .child(div().flex_1().min_w_0().child(quiet(facts).id("nd-preview-facts").truncate()))
-                .children(place.map(|(at, of)| quiet(format!("{at} of {of}")).id("nd-preview-place").flex_none()))
+                .children(
+                    place.map(|(at, of)| {
+                        quiet(tr!("{at} of {of}", at = at, of = of)).id("nd-preview-place").flex_none()
+                    }),
+                )
                 .into_any_element(),
         )
     }
@@ -1609,7 +1611,7 @@ impl Preview {
             .child(
                 icon_button("nd-preview-close", Icon::X)
                     .bezel(Bezel::Borderless)
-                    .tooltip("Close")
+                    .tooltip(tr!("Close"))
                     .focusable()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx))),
             );

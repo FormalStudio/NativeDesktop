@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use nd_components::{ContextMenuRequested, GlassProps, ScaffoldProps, SubtreeScope};
 use nd_core::time::Instant;
-use nd_core::{NodeId, Point, Rect, WindowId};
+use nd_core::{NodeId, Point, Rect, WindowId, tr};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, AnyElement, App, AppContext as _, Bounds, ContentMask, Decorations, ElementId, FontFeatures, FontWeight,
@@ -2061,9 +2061,9 @@ impl<'a> Build<'a> {
 pub fn drawn_controls(cx: &ChromeContext, window: &gpui::Window) -> AnyElement {
     let offered = window.window_controls();
     let look = cx.look;
-    let button = |name: &'static str, glyph: &'static str, area: WindowControlArea, hover: Hsla| {
+    let button = |id: &'static str, name: &'static str, glyph: &'static str, area: WindowControlArea, hover: Hsla| {
         div()
-            .id(name)
+            .id(id)
             .role(gpui::Role::Button)
             .aria_label(name)
             .w(px(CONTROL_WIDTH))
@@ -2079,18 +2079,18 @@ pub fn drawn_controls(cx: &ChromeContext, window: &gpui::Window) -> AnyElement {
     let mut row = div().absolute().top_0().right_0().flex().flex_row().text_color(look.text);
     if offered.minimize {
         row = row.child(
-            button("minimize", "\u{2212}", WindowControlArea::Min, look.control_hover)
+            button("minimize", tr!("Minimize"), "\u{2212}", WindowControlArea::Min, look.control_hover)
                 .on_click(|_, window, _| window.minimize_window()),
         );
     }
     if offered.maximize {
         row = row.child(
-            button("maximize", "\u{25a1}", WindowControlArea::Max, look.control_hover)
+            button("maximize", tr!("Maximize"), "\u{25a1}", WindowControlArea::Max, look.control_hover)
                 .on_click(|_, window, _| window.zoom_window()),
         );
     }
     row.child(
-        button("close", "\u{00d7}", WindowControlArea::Close, look.close_hover)
+        button("close", tr!("Close"), "\u{00d7}", WindowControlArea::Close, look.close_hover)
             .on_click(|_, window, cx| crate::window_tabs::user_close(window, cx)),
     )
     .into_any_element()

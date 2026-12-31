@@ -2,6 +2,7 @@
 //! binding never disagree (ARCHITECTURE.md 3.3). macOS maps them to `NSMenu`; GPUI backends
 //! draw them in the overlay stack.
 
+use nd_core::tr;
 use nd_gpui::gpui::{Action, SharedString};
 
 use crate::icon::Icon;
@@ -305,15 +306,15 @@ impl Menu {
 
     /// The standard Edit menu; `items` follow the system ones.
     pub fn edit(items: impl IntoIterator<Item = MenuItem>) -> Self {
-        Self { title: "Edit".into(), kind: MenuKind::Edit, items: items.into_iter().collect() }
+        Self { title: tr!("Edit").into(), kind: MenuKind::Edit, items: items.into_iter().collect() }
     }
 
     pub fn window(items: impl IntoIterator<Item = MenuItem>) -> Self {
-        Self { title: "Window".into(), kind: MenuKind::Window, items: items.into_iter().collect() }
+        Self { title: tr!("Window").into(), kind: MenuKind::Window, items: items.into_iter().collect() }
     }
 
     pub fn help(items: impl IntoIterator<Item = MenuItem>) -> Self {
-        Self { title: "Help".into(), kind: MenuKind::Help, items: items.into_iter().collect() }
+        Self { title: tr!("Help").into(), kind: MenuKind::Help, items: items.into_iter().collect() }
     }
 
     pub fn items(mut self, items: impl IntoIterator<Item = MenuItem>) -> Self {

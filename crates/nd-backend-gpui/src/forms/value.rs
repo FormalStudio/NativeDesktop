@@ -8,7 +8,7 @@ use std::rc::Rc;
 use nd_adwaita::Pointer;
 use nd_adwaita::range::{self, Range};
 use nd_components::forms::*;
-use nd_core::NodeId;
+use nd_core::{NodeId, tr};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, App, CursorStyle, DispatchPhase, ElementId, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
@@ -255,10 +255,10 @@ pub(crate) fn stepper(b: &Build, id: NodeId, p: &StepperProps, window: &mut Wind
         .text_color(look.text)
         .children(field)
         .child({
-            let minus = button("down", Glyph::Minus, "Decrement", p.value - p.step, false);
+            let minus = button("down", Glyph::Minus, tr!("Decrement"), p.value - p.step, false);
             if has_field { minus } else { minus.rounded_l(look.radius) }
         })
-        .child(button("up", Glyph::Plus, "Increment", p.value + p.step, true));
+        .child(button("up", Glyph::Plus, tr!("Increment"), p.value + p.step, true));
     if !has_field {
         group = div().id(ElementId::Integer(id.0)).child(ring(look, ctl.ring(), look.radius, group)).flex_none();
     }
@@ -305,7 +305,7 @@ fn number_box(
         let mut b = div()
             .id(key)
             .role(gpui::Role::Button)
-            .aria_label(if up { "Increment" } else { "Decrement" })
+            .aria_label(if up { tr!("Increment") } else { tr!("Decrement") })
             .flex()
             .flex_none()
             .items_center()

@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use nd_core::time::{Duration, Instant};
+use nd_core::tr;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{Response, SemanticAction, Semantics, WidgetSemantics};
 use nd_ui::{Bezel, Key, Resized, RichText, Role, StyleRefinement, WindowId, span};
@@ -180,7 +181,7 @@ impl WidgetSemantics for SeekBarProps {
     fn semantics(&self) -> Semantics {
         let position = self.clock.now(self.duration);
         let value = match self.duration {
-            Some(d) => format!("{} of {}", format_clock(position), format_clock(d)),
+            Some(d) => tr!("{position} of {duration}", position = format_clock(position), duration = format_clock(d)),
             None => format_clock(position),
         };
         Semantics::new(Role::Slider, self.label.to_string()).value(value).enabled(self.seekable())
@@ -311,7 +312,7 @@ pub fn seek_bar(id: impl Into<SharedString>, clock: PlaybackClock) -> SeekBar {
         times_beside: false,
         line: false,
         step: Duration::from_secs(5),
-        label: "Playback position".into(),
+        label: tr!("Playback position").into(),
         enabled: true,
         tooltip: None,
         style: StyleRefinement::default(),
@@ -704,12 +705,12 @@ impl PlayerBar {
         let child = |suffix: &str| SharedString::from(format!("{id}.{suffix}"));
         let playing = now.playing();
         let play = icon_button(child("play"), if playing { Icon::Pause } else { Icon::Play })
-            .tooltip(if playing { "Pause" } else { "Play" })
+            .tooltip(if playing { tr!("Pause") } else { tr!("Play") })
             .on_click({
                 let f = send(TransportCommand::TogglePlay);
                 move |_, w, cx| f(w, cx)
             });
-        let next = icon_button(child("next"), Icon::SkipForward).tooltip("Next").on_click({
+        let next = icon_button(child("next"), Icon::SkipForward).tooltip(tr!("Next")).on_click({
             let f = send(TransportCommand::Next);
             move |_, w, cx| f(w, cx)
         });
@@ -756,14 +757,14 @@ impl PlayerBar {
                 .child(seek),
             TransportLayout::Pill => {
                 let previous = icon_button(child("previous"), Icon::SkipBack)
-                    .tooltip("Previous")
+                    .tooltip(tr!("Previous"))
                     .disabled(!now.can_previous)
                     .on_click({
                         let f = send(TransportCommand::Previous);
                         move |_, w, cx| f(w, cx)
                     });
                 let mute = icon_button(child("mute"), volume_icon(now.volume, now.muted))
-                    .tooltip(if now.muted { "Unmute" } else { "Mute" })
+                    .tooltip(if now.muted { tr!("Unmute") } else { tr!("Mute") })
                     .on_click({
                         let f = send(TransportCommand::ToggleMute);
                         move |_, w, cx| f(w, cx)
@@ -771,7 +772,7 @@ impl PlayerBar {
                 let volume = {
                     let on = on_command_of(&send);
                     slider(child("volume"), if now.muted { 0. } else { now.volume })
-                        .label("Volume")
+                        .label(tr!("Volume"))
                         .w(px(72.))
                         .on_change(move |e: &SliderChanged, w, cx| on(TransportCommand::SetVolume(e.value))(w, cx))
                 };
@@ -816,7 +817,7 @@ impl PlayerBar {
                                     }),
                             )
                             .when_some(on_open.filter(|_| song), |row, open| {
-                                row.role(Role::Button, format!("{}, open player", now.title))
+                                row.role(Role::Button, tr!("{title}, open player", title = now.title))
                                     .on_tap(move |_, w, cx| open(w, cx))
                             })
                             .when(!accessories.is_empty(), |row| {
@@ -866,7 +867,7 @@ impl PlayerBar {
                 let toolbar = layout == TransportLayout::Toolbar;
                 let m = if toolbar { &TOOLBAR } else { &CENTERED };
                 let previous = icon_button(child("previous"), Icon::SkipBack)
-                    .tooltip("Previous")
+                    .tooltip(tr!("Previous"))
                     .disabled(!now.can_previous)
                     .on_click({
                         let f = send(TransportCommand::Previous);
@@ -874,7 +875,7 @@ impl PlayerBar {
                     })
                     .bezel(Bezel::Borderless);
                 let mute = icon_button(child("mute"), volume_icon(now.volume, now.muted))
-                    .tooltip(if now.muted { "Unmute" } else { "Mute" })
+                    .tooltip(if now.muted { tr!("Unmute") } else { tr!("Mute") })
                     .on_click({
                         let f = send(TransportCommand::ToggleMute);
                         move |_, w, cx| f(w, cx)
@@ -883,7 +884,7 @@ impl PlayerBar {
                 let volume = {
                     let on = on_command_of(&send);
                     slider(child("volume"), if now.muted { 0. } else { now.volume })
-                        .label("Volume")
+                        .label(tr!("Volume"))
                         .w(px(m.volume))
                         .on_change(move |e: &SliderChanged, w, cx| on(TransportCommand::SetVolume(e.value))(w, cx))
                 };
@@ -917,7 +918,7 @@ impl PlayerBar {
                     .items_center()
                     .when(!idle && song, |row| row.child(art(m.art).rounded(px(m.art_radius))).child(titles))
                     .when_some(on_open.filter(|_| !idle && song), |row, open| {
-                        row.role(Role::Button, format!("{}, open player", now.title))
+                        row.role(Role::Button, tr!("{title}, open player", title = now.title))
                             .on_tap(move |_, w, cx| open(w, cx))
                     });
                 // The song and the trailing controls share what the transport leaves, half each,
@@ -972,14 +973,14 @@ impl PlayerBar {
             }
             TransportLayout::Full => {
                 let previous = icon_button(child("previous"), Icon::SkipBack)
-                    .tooltip("Previous")
+                    .tooltip(tr!("Previous"))
                     .disabled(!now.can_previous)
                     .on_click({
                         let f = send(TransportCommand::Previous);
                         move |_, w, cx| f(w, cx)
                     });
                 let mute = icon_button(child("mute"), volume_icon(now.volume, now.muted))
-                    .tooltip(if now.muted { "Unmute" } else { "Mute" })
+                    .tooltip(if now.muted { tr!("Unmute") } else { tr!("Mute") })
                     .on_click({
                         let f = send(TransportCommand::ToggleMute);
                         move |_, w, cx| f(w, cx)
@@ -987,7 +988,7 @@ impl PlayerBar {
                 let volume = {
                     let on = on_command_of(&send);
                     slider(child("volume"), if now.muted { 0. } else { now.volume })
-                        .label("Volume")
+                        .label(tr!("Volume"))
                         .w(px(96.))
                         .on_change(move |e: &SliderChanged, w, cx| on(TransportCommand::SetVolume(e.value))(w, cx))
                 };
@@ -1001,7 +1002,7 @@ impl PlayerBar {
                     .gap_2()
                     .when(!idle && song, |row| row.child(art(44.)).child(titles))
                     .when_some(on_open.filter(|_| !idle && song), |row, open| {
-                        row.role(Role::Button, format!("{}, open player", now.title))
+                        row.role(Role::Button, tr!("{title}, open player", title = now.title))
                             .on_tap(move |_, w, cx| open(w, cx))
                     });
                 let center = h_flex()

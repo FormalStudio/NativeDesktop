@@ -3,7 +3,8 @@
 //! booleans switches; a key set by a Nix-managed file shows read-only with its option path.
 //! Edits go through [`SettingsHandle::set`], which keeps the file's comments.
 
-use nd_settings::{Field, FieldKind, KeyState, Reload, Settings, SettingsHandle, SettingsSchema};
+use nd_core::tr;
+use nd_settings::{Field, FieldKind, KeyState, LayerKind, LayerRef, Reload, Settings, SettingsHandle, SettingsSchema};
 use nd_ui::deferred;
 use nd_ui::prelude::*;
 use serde_json::Value;
@@ -181,6 +182,14 @@ fn write<T: Settings>(handle: Option<&SettingsHandle<T>>, path: &str, value: Val
     cx.refresh_windows();
 }
 
+fn layer_name(layer: &LayerRef) -> String {
+    match (layer.kind, &layer.origin) {
+        (LayerKind::Cli, _) => tr!("command line").to_owned(),
+        (LayerKind::Env, Some(variables)) => tr!("environment ({variables})", variables = variables.display()),
+        _ => layer.label.clone(),
+    }
+}
+
 fn field_row<T: Settings>(field: &Field, values: &Value, handle: Option<&SettingsHandle<T>>) -> FormRow {
     let path = field.path.clone();
     let value = values.pointer(&pointer(&path)).filter(|v| !v.is_null()).or(field.default.as_ref()).cloned();
@@ -194,13 +203,13 @@ fn field_row<T: Settings>(field: &Field, values: &Value, handle: Option<&Setting
         });
     };
     match &state {
-        KeyState::ManagedByNix { option, .. } => note(format!("Set in your Nix configuration: {option}")),
-        KeyState::ManagedByFspec { option, .. } => note(format!("Set in your fspec spec: {option}")),
-        KeyState::Overridden { by } => note(format!("Overridden by {}", by.label)),
+        KeyState::ManagedByNix { option, .. } => note(tr!("Set in your Nix configuration: {option}", option = option)),
+        KeyState::ManagedByFspec { option, .. } => note(tr!("Set in your fspec spec: {option}", option = option)),
+        KeyState::Overridden { by } => note(tr!("Overridden by {source}", source = layer_name(by))),
         KeyState::Editable => {}
     }
     if field.reload == Reload::Restart {
-        note("Takes effect after a restart.".to_owned());
+        note(tr!("Takes effect after a restart.").to_owned());
     }
     let mut row = form_row(field.title.clone()).id(format!("{path}.row"));
     if let Some(help) = help {
@@ -281,7 +290,7 @@ fn field_row<T: Settings>(field: &Field, values: &Value, handle: Option<&Setting
                 .into_any_element()
         }
         FieldKind::List(_) | FieldKind::Map | FieldKind::Raw => {
-            label("Edit in config.toml").secondary().id(format!("{path}.raw")).into_any_element()
+            label(tr!("Edit in config.toml")).secondary().id(format!("{path}.raw")).into_any_element()
         }
     };
     row.child(control)
@@ -295,5 +304,15 @@ mod tests {
     fn titles_and_pointers() {
         assert_eq!(title_case("new-note_folder"), "New note folder");
         assert_eq!(pointer("editor.font_size"), "/editor/font_size");
+    }
+
+    #[test]
+    fn a_layer_is_named_by_what_set_the_key() {
+        let layer = |kind, origin: Option<&str>, label: &str| {
+            layer_name(&LayerRef { kind, origin: origin.map(Into::into), label: label.into() })
+        };
+        assert_eq!(layer(LayerKind::Cli, None, "-"), "command line");
+        assert_eq!(layer(LayerKind::Env, Some("NOTES_SIZE"), "-"), "environment (NOTES_SIZE)");
+        assert_eq!(layer(LayerKind::Local, Some("/a/b.toml"), "b.toml"), "b.toml");
     }
 }

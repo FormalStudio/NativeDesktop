@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use cef::*;
+use nd_core::tr;
 use nd_webview::events::*;
 use nd_webview::menu::filter;
 use nd_webview::{
@@ -586,12 +587,19 @@ impl CefPage {
                 responder.approve(true);
                 return;
             }
-            let message = "Changes you made may not be saved.";
-            dialogs::message(&page.view, "Leave this page?", message, &["Leave", "Cancel"], None, move |answer| {
-                if get(id).is_some() {
-                    responder.approve(answer.is_some());
-                }
-            });
+            let message = tr!("Changes you made may not be saved.");
+            dialogs::message(
+                &page.view,
+                tr!("Leave this page?"),
+                message,
+                &[tr!("Leave"), tr!("Cancel")],
+                None,
+                move |answer| {
+                    if get(id).is_some() {
+                        responder.approve(answer.is_some());
+                    }
+                },
+            );
         });
     }
 
@@ -740,12 +748,13 @@ impl CefPage {
         default: String,
         callback: JsdialogCallback,
     ) -> bool {
-        let (title, buttons, field): (&str, &[&str], Option<String>) = if kind == JsdialogType::CONFIRM {
-            ("Confirm", &["OK", "Cancel"], None)
+        let answers = [tr!("OK"), tr!("Cancel")];
+        let (title, buttons, field) = if kind == JsdialogType::CONFIRM {
+            (tr!("Confirm"), &answers[..], None)
         } else if kind == JsdialogType::PROMPT {
-            ("The page is asking for input", &["OK", "Cancel"], Some(default))
+            (tr!("The page is asking for input"), &answers[..], Some(default))
         } else {
-            ("The page says", &["OK"], None)
+            (tr!("The page says"), &answers[..1], None)
         };
         if !dialogs::available(&self.view) {
             callback.cont(0, None);
@@ -763,10 +772,11 @@ impl CefPage {
             callback.cont(1, None);
             return true;
         }
-        let (title, button) = if reload { ("Reload this page?", "Reload") } else { ("Leave this page?", "Leave") };
+        let (title, button) =
+            if reload { (tr!("Reload this page?"), tr!("Reload")) } else { (tr!("Leave this page?"), tr!("Leave")) };
         let id = self.id;
-        let message = "Changes you made may not be saved.";
-        dialogs::message(&self.view, title, message, &[button, "Cancel"], None, move |answer| {
+        let message = tr!("Changes you made may not be saved.");
+        dialogs::message(&self.view, title, message, &[button, tr!("Cancel")], None, move |answer| {
             callback.cont(i32::from(answer.is_some()), None);
             if answer.is_none()
                 && let Some(p) = get(id)
@@ -933,7 +943,7 @@ impl CefPage {
                     // into. Asking for Alloy logs that DevTools cannot use it and falls back, but
                     // the default style here leaves the page's own DevTools session hanging.
                     let info = WindowInfo {
-                        window_name: CefString::from("Developer Tools"),
+                        window_name: CefString::from(tr!("Developer Tools")),
                         bounds: Rect { x: 120, y: 120, width: 1000, height: 700 },
                         runtime_style: RuntimeStyle::ALLOY,
                         ..WindowInfo::default()

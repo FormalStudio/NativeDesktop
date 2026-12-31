@@ -50,6 +50,9 @@ pub use nd_core as core;
 /// Capability checks: `nd::platform::has(Feature::MultiWindow)`.
 #[cfg(feature = "runtime")]
 pub use nd_core::platform;
+/// nd's own interface texts and the hook that translates them: `nd::texts::translate_with(f)`.
+#[cfg(feature = "runtime")]
+pub use nd_core::texts;
 /// Clocks that also work in a browser.
 #[cfg(feature = "runtime")]
 pub use nd_core::time;

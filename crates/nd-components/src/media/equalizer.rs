@@ -5,6 +5,7 @@
 
 use std::panic::Location;
 
+use nd_core::tr;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{Semantics, WidgetSemantics};
 use nd_ui::{Key, Role, StyleRefinement};
@@ -80,7 +81,7 @@ pub struct EqualizerKind;
 
 impl WidgetSemantics for EqualizerProps {
     fn semantics(&self) -> Semantics {
-        Semantics::new(Role::Image, if self.playing { "Now playing" } else { "Paused" }).enabled(self.enabled)
+        Semantics::new(Role::Image, if self.playing { tr!("Now playing") } else { tr!("Paused") }).enabled(self.enabled)
     }
 }
 

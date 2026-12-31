@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nd_components::{TabAddRequested, TabChanged, TabCloseRequested, TabMenuRequested, TabStripProps, TabStyle};
-use nd_core::{NodeId, Rect};
+use nd_core::{NodeId, Rect, tr};
 use nd_gpui::gpui::{
     self, AnyElement, AvailableSpace, Bounds, BoxShadow, ElementId, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels,
@@ -695,7 +695,7 @@ pub(crate) fn tab_bar_at(
             let button = div()
                 .id(ElementId::Name(format!("{key}-close-{i}").into()))
                 .role(gpui::Role::Button)
-                .aria_label(SharedString::from(format!("Close {}", tab.title)))
+                .aria_label(SharedString::from(tr!("Close {title}", title = tab.title)))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -864,7 +864,7 @@ pub(crate) fn tab_bar_at(
     let mut bar_row = div()
         .id(ElementId::Name(format!("{key}-bar").into()))
         .role(gpui::Role::TabList)
-        .aria_label(bar.label.clone().unwrap_or_else(|| "Tabs".into()))
+        .aria_label(bar.label.clone().unwrap_or_else(|| tr!("Tabs").into()))
         .w_full()
         .flex_none()
         .h(fluent.map_or(px(look.bar_height()), |f| f.margin + f.height))
@@ -889,7 +889,7 @@ pub(crate) fn tab_bar_at(
     if bar.add {
         marks.text("+", text, &under, look.text_size, regular);
         let add_hover = fluent.map_or(hover, |f| f.button_hover);
-        let add = flat_button(ElementId::Name(format!("{key}-add").into()), &look, add_hover, "New Tab").occlude();
+        let add = flat_button(ElementId::Name(format!("{key}-add").into()), &look, add_hover, tr!("New Tab")).occlude();
         let mut add = match fluent {
             // TabViewItemAddButton: 32 by 24, 3 px off the strip's line.
             Some(f) => add
@@ -909,21 +909,22 @@ pub(crate) fn tab_bar_at(
         let count = bar.tabs.len().to_string();
         marks.text(&count, text, &under, look.count_size, FontWeight::BOLD);
         let side = look.button - look.padding * 2.;
-        let mut button = flat_button(ElementId::Name(format!("{key}-overview").into()), &look, hover, "Show All Tabs")
-            .occlude()
-            .child(
-                div()
-                    .size(side)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(theme.radius.sm)
-                    .border_2()
-                    .border_color(text)
-                    .text_size(look.count_size)
-                    .font_weight(FontWeight::BOLD)
-                    .child(count),
-            );
+        let mut button =
+            flat_button(ElementId::Name(format!("{key}-overview").into()), &look, hover, tr!("Show All Tabs"))
+                .occlude()
+                .child(
+                    div()
+                        .size(side)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme.radius.sm)
+                        .border_2()
+                        .border_color(text)
+                        .text_size(look.count_size)
+                        .font_weight(FontWeight::BOLD)
+                        .child(count),
+                );
         if let Some(on_input) = on_input.clone() {
             button = button.on_click(move |_, window, cx| on_input(BarInput::Overview, window, cx));
         }
@@ -1006,7 +1007,7 @@ pub(crate) fn switcher_at(
         .track(track, toggle_height, look.padding)
         .id(ElementId::Name(format!("{key}-switcher").into()))
         .role(gpui::Role::TabList)
-        .aria_label(bar.label.clone().unwrap_or_else(|| "Views".into()))
+        .aria_label(bar.label.clone().unwrap_or_else(|| tr!("Views").into()))
         .text_size(look.text_size)
         .text_color(text);
     for (i, tab) in bar.tabs.iter().enumerate() {
@@ -1085,7 +1086,7 @@ fn selector_switcher(
         .track(bar.selected, underline(look.accent, px(2.)))
         .id(ElementId::Name(format!("{key}-switcher").into()))
         .role(gpui::Role::TabList)
-        .aria_label(bar.label.clone().unwrap_or_else(|| "Views".into()))
+        .aria_label(bar.label.clone().unwrap_or_else(|| tr!("Views").into()))
         .flex()
         .flex_row()
         .gap(px(8.))
@@ -1135,7 +1136,7 @@ pub fn overview_view(
     let mut grid = div()
         .id(ElementId::Name(format!("{key}-overview-grid").into()))
         .role(gpui::Role::Grid)
-        .aria_label("Tabs")
+        .aria_label(tr!("Tabs"))
         .flex()
         .flex_row()
         .flex_wrap()
@@ -1194,7 +1195,7 @@ pub fn overview_view(
     let mut layer = div()
         .id(ElementId::Name(format!("{key}-overview").into()))
         .role(gpui::Role::Dialog)
-        .aria_label("Tab Overview")
+        .aria_label(tr!("Tab Overview"))
         .absolute()
         .inset_0()
         .p(look.margin)

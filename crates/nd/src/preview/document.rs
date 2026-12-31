@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use nd_core::Point;
+use nd_core::{Point, tr};
 use nd_preview::{
     After, Leaf, Line, Listing, Markdown, Marker, Pages, Picture, Row, Space, Style, Table, TextFile, Token, Within,
     Words, beside,
@@ -194,7 +194,7 @@ impl Document {
             Body::Names(listing) => {
                 let name = listing.names.get(i).cloned();
                 let more = listing.total.saturating_sub(listing.names.len());
-                let line = label(name.clone().unwrap_or_else(|| format!("and {more} more")))
+                let line = label(name.clone().unwrap_or_else(|| tr!("and {count} more", count = more)))
                     .id(format!("name-{i}"))
                     .text_size(theme.type_scale.body * zoom)
                     .wraps();
@@ -214,7 +214,7 @@ impl Document {
                     .children(pages.page(i).map(|page| {
                         image(page)
                             .id(format!("page-{i}"))
-                            .alt(format!("Page {}", i + 1))
+                            .alt(tr!("Page {number}", number = i + 1))
                             .w(px(w * zoom))
                             .h(px(h * zoom))
                             .flex_none()
@@ -508,10 +508,11 @@ impl Look<'_> {
         let theme = self.theme;
         let size = theme.type_scale.body * self.zoom;
         let marker = marker.map(|marker| match marker {
-            Marker::Task(true) => icon(Icon::CircleCheck, size.as_f32()).label("Done").into_any_element(),
-            Marker::Task(false) => {
-                icon(Icon::Circle, size.as_f32()).label("Not done").text_color(theme.text.secondary).into_any_element()
-            }
+            Marker::Task(true) => icon(Icon::CircleCheck, size.as_f32()).label(tr!("Done")).into_any_element(),
+            Marker::Task(false) => icon(Icon::Circle, size.as_f32())
+                .label(tr!("Not done"))
+                .text_color(theme.text.secondary)
+                .into_any_element(),
             Marker::Number(n) => label(format!("{n}.")).secondary().text_size(size).into_any_element(),
             Marker::Bullet => label("\u{2022}").secondary().text_size(size).into_any_element(),
         });
