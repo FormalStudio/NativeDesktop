@@ -337,6 +337,13 @@ impl Preview {
         self.transport.playing
     }
 
+    /// Pauses what plays where it is, for an app that shows the file somewhere else.
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        if self.is_playing() {
+            self.ask(Ask::Play(false), cx);
+        }
+    }
+
     /// The window [`open`] gave the preview.
     pub fn window_id(&self) -> Option<WindowId> {
         self.window

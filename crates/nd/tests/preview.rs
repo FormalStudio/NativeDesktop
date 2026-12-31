@@ -128,6 +128,19 @@ fn space_plays_and_pauses_in_a_pane_and_nothing_plays_before() {
 }
 
 #[test]
+fn an_app_pauses_what_plays_and_starts_nothing() {
+    let mut cx = TestApp::new();
+    let (p, id, _) = pane(&mut cx, vec![film("a.mp4")]);
+    p.update(&mut cx, |p, cx| p.pause(cx));
+    assert!(!p.read(&cx).is_playing());
+    press(&mut cx, id, "space");
+    p.update(&mut cx, |p, cx| p.pause(cx));
+    cx.run_until_idle();
+    assert!(!p.read(&cx).is_playing() && !player(&cx).playing);
+    assert_eq!(current(&p, &cx), "a.mp4", "it keeps its file");
+}
+
+#[test]
 fn a_click_in_a_pane_leaves_the_keyboard_where_it_was() {
     let mut cx = TestApp::new();
     let (p, id, _) = pane(&mut cx, vec![film("a.mp4")]);

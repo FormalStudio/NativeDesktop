@@ -5,6 +5,8 @@ and the one it moves to.
 
 ## Unreleased
 
+- `Preview::pause` pauses the video or audio a preview plays and keeps its place, for an app that
+  shows the same file in another preview or opens it elsewhere.
 - On Linux a window with a header bar of its own no longer gets the desktop's title bar above it. It
   asks for client-side decorations, on Wayland and on X11, and a window without a header still asks
   for the desktop's. The request follows a header that comes or goes, a sidebar's that folds away
