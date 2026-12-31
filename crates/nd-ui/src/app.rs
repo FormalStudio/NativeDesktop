@@ -1159,6 +1159,18 @@ impl App {
         }
     }
 
+    /// The backend's report of whether it draws a header with the window's title over the content.
+    /// Every view of the window renders again when it changes: [`Window::set_sheet_title`] can be
+    /// in any of them.
+    pub fn set_title_shown(&mut self, id: WindowId, shown: bool) {
+        let Some(window) = self.windows.get_mut(&id).and_then(|w| w.window.as_mut()) else { return };
+        if window.title_shown() == shown {
+            return;
+        }
+        window.set_title_shown(shown);
+        self.dirty.extend(self.view_windows.iter().filter(|(_, window)| **window == id).map(|(view, _)| *view));
+    }
+
     /// Renders the window's root view again in the next frame, as if it were notified.
     pub fn refresh_window(&mut self, id: WindowId) {
         if let Some(root) = self.windows.get(&id).and_then(|w| w.tree.as_ref()).map(|t| t.root_view_id()) {

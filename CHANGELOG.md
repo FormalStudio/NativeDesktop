@@ -5,6 +5,10 @@ and the one it moves to.
 
 ## Unreleased
 
+- A sheet made with `sheet_layout` shows its title once on Linux: in its header bar, where GNOME's
+  dialogs have it, and above the body where the desktop draws the frame itself. It asks for
+  client-side decorations, and the title is the sheet's window title, so `window.open_sheet` needs
+  no other. `Window::set_sheet_title` does the same for a layout of your own.
 - `Preview::pause` pauses the video or audio a preview plays and keeps its place, for an app that
   shows the same file in another preview or opens it elsewhere.
 - The caption under a source list row's title reads at 4.5:1 on macOS in the dark scheme too, in the

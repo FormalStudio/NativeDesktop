@@ -840,6 +840,59 @@ mod gate_m2 {
         assert_eq!(insets, TitlebarInsets::default(), "the controls are over the title bar, not the content");
     }
 
+    /// A sheet is named once: in its header where nd draws one, above its body where none does.
+    pub fn a_sheet_shows_its_title_once() {
+        struct Header(bool);
+        impl OsHooks for Header {
+            fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+                self.0.then_some(47.)
+            }
+        }
+        struct Sheet(Entity<SheetContent>);
+        impl Render for Sheet {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        struct SheetContent(Rc<Cell<&'static str>>);
+        impl Render for SheetContent {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                nd_components::sheet_layout(self.0.get()).child(div().id("body").w_full().h(px(20.)))
+            }
+        }
+
+        for (header, titled) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut cx = headless();
+            let name = Rc::new(Cell::new("Connect to Server"));
+            let mut opened = None;
+            let host = cx.update(|cx| {
+                GpuiHost::builder().quit_when_empty(false).hooks(Header(header)).start(cx, |app| {
+                    let main = app.open_window(WindowOptions::main("main"), |_, cx| cx.new(|_| TitleRow));
+                    let options = WindowOptions::main("sheet").kind(nd_ui::WindowKind::Sheet { parent: main.id() });
+                    let options = if titled { options.title("Connect to Server") } else { options };
+                    let content = app.new(|_| SheetContent(name.clone()));
+                    let shown = content.clone();
+                    opened = Some((app.open_window(options, |_, cx| cx.new(|_| Sheet(shown))).id(), content));
+                })
+            });
+            settle(&mut cx, &host);
+            let (sheet, content) = opened.expect("sheet");
+            for title in ["Connect to Server", "Sign In"] {
+                name.set(title);
+                cx.update(|cx| host.update(cx, |app| content.update(app, |_, cx| cx.notify())));
+                settle(&mut cx, &host);
+                let in_content = host.read(|app| {
+                    let tree = app.semantic_window(sheet).expect("sheet");
+                    // The root itself carries the window's title.
+                    tree.root.children.iter().any(|child| find(child, &|n| n.name == title).is_some())
+                });
+                assert_eq!(in_content, !header, "{title}, header {header}, titled {titled}");
+                let named = host.read(|app| app.window(sheet).expect("sheet").title().clone());
+                assert_eq!(named, title, "header {header}, titled {titled}");
+            }
+        }
+    }
+
     pub fn a_window_of_another_app_parents_a_modal_child() {
         let mut cx = headless();
         let asked = Asked::default();
@@ -2642,6 +2695,7 @@ fn main() {
             "gate_m2::a_window_without_a_title_row_goes_under_a_title_bar",
             gate_m2::a_window_without_a_title_row_goes_under_a_title_bar,
         ),
+        ("gate_m2::a_sheet_shows_its_title_once", gate_m2::a_sheet_shows_its_title_once),
         (
             "gate_m2::a_window_of_another_app_parents_a_modal_child",
             gate_m2::a_window_of_another_app_parents_a_modal_child,

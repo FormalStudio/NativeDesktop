@@ -213,6 +213,8 @@ impl IntoElement for ButtonGroup {
 
 /// A sheet's content (`window.open_sheet`): its title, the body, and a footer of buttons at the
 /// trailing edge with the default button last, as macOS sheets and libadwaita dialogs lay them.
+/// The title is the sheet's window title too, and shows in the header where nd draws one over the
+/// sheet (Linux), else above the body.
 pub struct SheetLayout {
     title: SharedString,
     body: Vec<AnyElement>,
@@ -246,12 +248,15 @@ impl Styled for SheetLayout {
 
 impl IntoElement for SheetLayout {
     fn into_any_element(self) -> AnyElement {
-        let mut column = v_flex().size_full().p_5().gap_4();
-        column.style().refine(&self.style);
-        column
-            .child(label(self.title).text_style(TextStyle::Headline))
-            .child(v_flex().flex_1().min_h_0().children(self.body))
-            .when(!self.footer.is_empty(), |c| c.child(h_flex().justify_end().gap_2().children(self.footer)))
-            .into_any_element()
+        nd_ui::deferred(move |window, cx| {
+            let in_header = window.set_sheet_title(&self.title, cx);
+            let mut column = v_flex().size_full().p_5().gap_4();
+            column.style().refine(&self.style);
+            column
+                .when(!in_header, |c| c.child(label(self.title).text_style(TextStyle::Headline)))
+                .child(v_flex().flex_1().min_h_0().children(self.body))
+                .when(!self.footer.is_empty(), |c| c.child(h_flex().justify_end().gap_2().children(self.footer)))
+                .into_any_element()
+        })
     }
 }

@@ -280,6 +280,9 @@ pub struct Window {
     options: WindowOptions,
     insets: TitlebarInsets,
     scale: f32,
+    /// nd draws a header over the window's content, with the window's title in it.
+    title_shown: bool,
+    sheet_titled: bool,
     origin: Option<nd_core::Point>,
     /// An element id to focus once the frame has rendered; see [`Window::focus`].
     pub(crate) focus_request: Option<SharedString>,
@@ -306,6 +309,8 @@ impl Window {
             options: options.clone(),
             insets: TitlebarInsets::default(),
             scale: 1.,
+            title_shown: false,
+            sheet_titled: false,
             origin: options.origin,
             focus_request: None,
             focus_if_lost: false,
@@ -386,6 +391,32 @@ impl Window {
 
     pub(crate) fn set_title(&mut self, title: SharedString) {
         self.title = title;
+    }
+
+    /// Names a sheet from its content, and answers whether a header over the content shows the
+    /// name, so that the content leaves it out. Outside a sheet it does nothing.
+    pub fn set_sheet_title(&mut self, title: &SharedString, cx: &mut App) -> bool {
+        if !matches!(self.options.kind, WindowKind::Sheet { .. }) {
+            return false;
+        }
+        self.sheet_titled = true;
+        if self.title != *title {
+            cx.set_window_title(self.id, title.clone());
+        }
+        self.title_shown
+    }
+
+    /// Whether the content names the sheet with [`Window::set_sheet_title`].
+    pub fn sheet_titled(&self) -> bool {
+        self.sheet_titled
+    }
+
+    pub(crate) fn title_shown(&self) -> bool {
+        self.title_shown
+    }
+
+    pub(crate) fn set_title_shown(&mut self, shown: bool) {
+        self.title_shown = shown;
     }
 
     /// Content size in logical points.

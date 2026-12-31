@@ -30,6 +30,11 @@ other platforms:
 
 <!-- docs:snippet examples/notes/src/app.rs#sheet -->
 
+`sheet_layout(title)` lays out the sheet's body and its footer buttons, and names the window. The
+title shows once: above the body on macOS, Windows and the web, and in the sheet's header bar on
+Linux. If you lay out a sheet yourself, call `window.set_sheet_title(&title, cx)` in `render` and
+leave your title out when it returns `true`.
+
 `open_settings(cx, build)` opens the settings window. If it's already open, the call brings it
 forward and returns `None`. On macOS, it's a fixed-size preference-style window, and the app menu's
 **Settings** item (Cmd-,) opens it when the app binds that key.

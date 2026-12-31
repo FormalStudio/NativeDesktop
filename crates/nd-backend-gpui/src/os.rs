@@ -149,8 +149,9 @@ pub trait OsHooks: 'static {
     }
 
     /// Who is asked to draw the window's frame: when it opens, and again when the app starts or
-    /// stops drawing a title row of its own (`own_title_row`). `None` leaves it to GPUI. A popup or a
-    /// layer surface has no frame to ask for.
+    /// stops drawing a title row of its own (`own_title_row`, also true for a sheet named by its
+    /// `sheet_layout`, which goes under nd's title bar). `None` leaves it to GPUI. A popup or a layer
+    /// surface has no frame to ask for.
     fn decorations(&self, _window: WindowId, _own_title_row: bool) -> Option<gpui::WindowDecorations> {
         None
     }

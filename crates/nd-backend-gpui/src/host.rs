@@ -1325,7 +1325,11 @@ impl Inner {
             None => self.windows.borrow().get(&id).and_then(|w| w.decorations),
         };
         drop(groups);
-        let Some(wanted) = self.owns_title_row(id).and_then(|owns| self.hooks.decorations(id, owns)) else { return };
+        // Whether a compositor's title bar shows the title is unknown, so a sheet that is named asks
+        // for nd's.
+        let titled = self.app.try_borrow().is_ok_and(|app| app.window(id).is_some_and(|w| w.sheet_titled()));
+        let owns = self.owns_title_row(id).map(|owns| owns || titled);
+        let Some(wanted) = owns.and_then(|owns| self.hooks.decorations(id, owns)) else { return };
         if asked.is_some_and(|asked| asked != wanted) {
             self.set_decorations(id, Some(wanted));
             window.request_decorations(wanted);
@@ -1577,6 +1581,7 @@ impl Inner {
                 }
                 laid_out = app.window(id).map(|w| w.viewport_size());
                 app.set_titlebar_insets(id, insets);
+                app.set_title_shown(id, self.header(id) > 0.);
                 app.set_window_scale(id, window.scale_factor());
                 if animating {
                     app.refresh_window(id);

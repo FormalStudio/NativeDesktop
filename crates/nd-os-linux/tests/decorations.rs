@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use compositor::{Compositor, Decorates, Mode, Shell};
 use nd_backend_gpui::{AppSender, GpuiBackend, OsHooks};
-use nd_components::{scaffold, sidebar, titlebar, toolbar};
+use nd_components::{scaffold, sheet_layout, sidebar, titlebar, toolbar};
 use nd_gpui::gpui;
 use nd_os_linux::LinuxHooks;
 use nd_theme::{Preset, ThemeRegistry};
@@ -48,6 +48,8 @@ enum Shape {
     Panel,
     /// The title row of a sidebar that folds away in a narrow window.
     Sidebar,
+    /// A named sheet, without a title row of its own.
+    SheetLayout,
 }
 
 struct Page {
@@ -71,6 +73,7 @@ impl Render for Page {
                 let places = sidebar().width(px(220.)).child(titlebar().title("Places"));
                 page.child(scaffold().sidebar(places).content(div().size_full()))
             }
+            Shape::SheetLayout => page.child(sheet_layout("Sign In").child("Content")),
         }
     }
 }
@@ -385,6 +388,34 @@ fn child_windows_ask_for_themselves() {
         }
         assert_eq!(compositor.surface(main).asked, [Mode::ServerSide]);
     });
+}
+
+/// The sheet's name is in nd's header, or in the sheet where the compositor keeps its own frame.
+#[test]
+fn a_named_sheet_shows_its_name_once() {
+    let name = "a_named_sheet_shows_its_name_once";
+    on(name, Some(Decorates::AsAsked), false, |compositor, app, _| named_sheet(compositor, app, true));
+}
+
+#[test]
+fn a_named_sheet_in_the_compositors_frame_shows_its_name_once() {
+    let name = "a_named_sheet_in_the_compositors_frame_shows_its_name_once";
+    on(name, Some(Decorates::Itself), false, |compositor, app, _| named_sheet(compositor, app, false));
+}
+
+fn named_sheet(compositor: &Compositor, app: &Driver, in_header: bool) {
+    let sheet = app.app(|app| {
+        let parent = PAGES.with_borrow(|pages| pages[0].0);
+        open(app, WindowOptions::main("sheet").kind(WindowKind::Sheet { parent }), false, Shape::SheetLayout)
+    });
+    until("the sheet opens", || compositor.toplevels().len() == 2);
+    let window = compositor.toplevels()[1];
+    until("the sheet draws", || compositor.surface(window).pictures > 0);
+    until("the sheet asks for nd's frame", || asked(compositor, window) == Mode::ClientSide);
+    settle(compositor, window, app);
+    // The root itself carries the window's title.
+    let shown = app.app(move |app| format!("{:?}", app.semantic_window(sheet).expect("the sheet").root.children));
+    assert_eq!(!shown.contains("Sign In"), in_header, "{shown}");
 }
 
 /// The app says at once that it draws the title row, so the window opens that way.
