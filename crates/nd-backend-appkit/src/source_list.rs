@@ -858,12 +858,6 @@ impl NdSourceCell {
 
     fn recolour(&self, style: NSBackgroundStyle) {
         let iv = self.ivars();
-        let secondary = if style == NSBackgroundStyle::Emphasized {
-            NSColor::alternateSelectedControlTextColor()
-        } else {
-            NSColor::secondaryLabelColor()
-        };
-        iv.caption.setTextColor(Some(&secondary));
         // Layer colours do not follow the appearance on their own.
         self.effectiveAppearance().performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
             let (track, fill) = if style == NSBackgroundStyle::Emphasized {
@@ -881,18 +875,19 @@ impl NdSourceCell {
                 layer.setBackgroundColor(Some(&fill.CGColor()));
             }
         }));
-        // Counts recede behind the title, as in Notes' and Mail's sidebars, at the secondary text
-        // token. On the unemphasized selection grey that token is under 4.5:1, so a selected
-        // row's count takes the title's colour.
+        // Counts and captions recede behind the title, as in Notes' and Mail's sidebars, at the
+        // secondary text token. On the unemphasized selection grey that token is under 4.5:1, so
+        // a selected row's take the title's colour.
         let selected = unsafe { self.superview() }
             .and_then(|v| v.downcast::<NSTableRowView>().ok())
             .is_some_and(|r| r.isSelected());
-        let badge = match style {
-            NSBackgroundStyle::Emphasized => secondary,
+        let receding = match style {
+            NSBackgroundStyle::Emphasized => NSColor::alternateSelectedControlTextColor(),
             _ if selected => NSColor::labelColor(),
             _ => crate::look::Color::Legible(crate::look::SystemText::Secondary).ns_color(),
         };
-        iv.badge.setTextColor(Some(&badge));
+        iv.caption.setTextColor(Some(&receding));
+        iv.badge.setTextColor(Some(&receding));
     }
 
     /// The row's constraints for what it shows now. Hidden views still constrain, so every
