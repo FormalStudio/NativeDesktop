@@ -37,10 +37,21 @@ fn unknown_keys_name_the_file_and_the_key() {
 }
 
 #[test]
+fn languages_are_bcp_47_tags() {
+    let text =
+        "[app]\nid = \"a.b\"\nlanguages = [\"en\", \"pt-BR\", \"zh-Hant\", \"zh-Hant-TW\", \"es-419\", \"haw\"]\n";
+    assert_eq!(Config::parse(text, Path::new("n.toml")).unwrap().app.languages.len(), 6);
+}
+
+#[test]
 fn validation_rejects_bad_ids_and_half_configured_feeds() {
     let parse = |t: &str| Config::parse(t, Path::new("n.toml")).unwrap_err().to_string();
     assert!(parse("[app]\nid = \"notes\"\n").contains("reverse-DNS"));
     assert!(parse("").contains("app.id is required"));
+    for bad in ["", "English", "pt_BR", "EN", "en-", "en-US-x"] {
+        assert!(parse(&format!("[app]\nid = \"a.b\"\nlanguages = [\"{bad}\"]\n")).contains("language tag"), "{bad}");
+    }
+    assert!(parse("[app]\nid = \"a.b\"\nlanguages = [\"en\", \"en\"]\n").contains("twice"));
     assert!(parse("[app]\nid = \"a.b\"\n[updates]\nfeed = \"https://x\"\n").contains("public_key"));
     assert!(parse("[app]\nid = \"a.b\"\n[windows]\nsigning = \"azure\"\n").contains("[windows.azure]"));
     assert!(parse("[app]\nid = \"a.b\"\n[windows]\nsigning = \"certificate\"\n").contains("[windows.certificate]"));

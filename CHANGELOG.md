@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- `languages = ["en", "nl"]` under `[app]` in `nativedesktop.toml` declares the languages an app comes
+  in, the one it falls back to first. `nd package mac` writes them to the bundle, so macOS offers them
+  for the app in System Settings and shows its own texts in the app in the chosen one.
 - `nd::texts::translate_with(f)` translates the texts nd writes into an app itself: menu bar items,
   dialog buttons, tooltips and what a screen reader says. `nd::texts::ALL` lists them all, for a test
   that none is missing. The minimize, maximize and close buttons nd draws are named with a capital

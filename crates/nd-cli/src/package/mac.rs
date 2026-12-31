@@ -152,7 +152,11 @@ const PLIST_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 pub fn info_plist(project: &Project, has_icon: bool) -> String {
     let app = &project.config.app;
     let mut out = String::from(PLIST_HEAD);
-    string(&mut out, 4, "CFBundleDevelopmentRegion", "en");
+    string(&mut out, 4, "CFBundleDevelopmentRegion", app.languages.first().map_or("en", String::as_str));
+    // For an app that has no `.lproj` folders; it finds its texts itself.
+    if !app.languages.is_empty() {
+        strings(&mut out, 4, "CFBundleLocalizations", &app.languages);
+    }
     string(&mut out, 4, "CFBundleExecutable", &project.bin);
     string(&mut out, 4, "CFBundleIdentifier", &app.id);
     string(&mut out, 4, "CFBundleInfoDictionaryVersion", "6.0");
@@ -281,6 +285,7 @@ mod tests {
 id = "dev.formalsnake.notes"
 display_name = "Notes & Co"
 url_schemes = ["notes"]
+languages = ["nl", "en"]
 [[app.file_associations]]
 ext = ["md", "markdown"]
 [[app.file_associations]]
@@ -295,6 +300,8 @@ minimum_system_version = "15.0"
         for needle in [
             "<key>CFBundleIdentifier</key>\n    <string>dev.formalsnake.notes</string>",
             "<string>Notes &amp; Co</string>",
+            "<key>CFBundleDevelopmentRegion</key>\n    <string>nl</string>",
+            "<key>CFBundleLocalizations</key>\n    <array>\n        <string>nl</string>\n        <string>en</string>\n    </array>",
             "<key>CFBundleExecutable</key>\n    <string>demo</string>",
             "<key>CFBundleShortVersionString</key>\n    <string>0.1.0</string>",
             "<key>LSMinimumSystemVersion</key>\n    <string>15.0</string>",
@@ -314,6 +321,13 @@ minimum_system_version = "15.0"
             let lint = Command::new("/usr/bin/plutil").arg("-lint").arg(&path).output().unwrap();
             assert!(lint.status.success(), "{}", String::from_utf8_lossy(&lint.stdout));
         }
+    }
+
+    #[test]
+    fn an_app_that_names_no_languages_is_english() {
+        let plist = info_plist(&project("[app]\nid = \"a.b\"\n"), false);
+        assert!(plist.contains("<key>CFBundleDevelopmentRegion</key>\n    <string>en</string>"), "{plist}");
+        assert!(!plist.contains("CFBundleLocalizations"), "{plist}");
     }
 
     #[test]

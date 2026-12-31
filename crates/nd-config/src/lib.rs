@@ -40,6 +40,9 @@ pub struct App {
     /// URL schemes the app opens, without the `://`.
     pub url_schemes: Vec<String>,
     pub file_associations: Vec<FileAssociation>,
+    /// The languages the app's texts come in, as BCP 47 tags (`en`, `pt-BR`, `zh-Hant`), the one
+    /// it falls back to first. macOS offers them in its language setting for the app.
+    pub languages: Vec<String>,
     /// Every window of the app stays out of screen shares and recordings on the Dwerg desktop,
     /// which reads it from the `.desktop` file. Elsewhere windows say so themselves
     /// (`WindowOptions::private`).
@@ -356,6 +359,17 @@ impl Config {
         if let Some(scheme) = self.app.url_schemes.iter().find(|s| s.is_empty() || s.contains(':')) {
             return Err(format!("app.url_schemes entry `{scheme}` must be the bare scheme"));
         }
+        let languages = &self.app.languages;
+        for (i, language) in languages.iter().enumerate() {
+            if !is_language(language) {
+                return Err(format!(
+                    "app.languages entry `{language}` is not a language tag (for example en or pt-BR)"
+                ));
+            }
+            if languages[..i].contains(language) {
+                return Err(format!("app.languages lists `{language}` twice"));
+            }
+        }
         if self.updates.feed.is_some() != self.updates.public_key.is_some() {
             return Err(
                 "updates.feed and updates.public_key go together: a feed without a key cannot be verified".into()
@@ -394,6 +408,22 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// A language of two or three letters, then a script of four letters and a region of two letters or
+/// three digits where given.
+fn is_language(tag: &str) -> bool {
+    let mut parts = tag.split('-').peekable();
+    let letters = |part: &str| part.chars().all(|c| c.is_ascii_alphabetic());
+    let Some(language) = parts.next() else { return false };
+    if !matches!(language.len(), 2 | 3) || !language.chars().all(|c| c.is_ascii_lowercase()) {
+        return false;
+    }
+    parts.next_if(|part| part.len() == 4 && letters(part));
+    parts.next_if(|part| {
+        part.len() == 2 && letters(part) || part.len() == 3 && part.chars().all(|c| c.is_ascii_digit())
+    });
+    parts.next().is_none()
 }
 
 fn is_channel(name: &str) -> bool {

@@ -50,9 +50,9 @@ now, so a macOS package needs `app.icon` to point at a PNG.
 
 ## macOS
 
-The bundle gets an `Info.plist` with the document types and URL schemes from `[app]`. Without a
-`signing_identity`, the app is signed ad hoc, which runs on the machine that built it. With
-one, Velopack:
+The bundle gets an `Info.plist` with the document types and URL schemes from `[app]`, and the
+[languages](translation.md#declare-your-languages) the app declares. Without a `signing_identity`,
+the app is signed ad hoc, which runs on the machine that built it. With one, Velopack:
 
 1. Signs the bundle inside out, with hardened-runtime entitlements from `[macos] entitlements`
    (`network.client` becomes `com.apple.security.network.client`).

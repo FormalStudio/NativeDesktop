@@ -1,6 +1,6 @@
 +++
 title = "Translation"
-description = "Translate the texts nd writes into an app's interface with nd::texts::translate_with and test that none is missing."
+description = "Translate the texts nd writes into an app's interface with nd::texts::translate_with, test that none is missing, and declare the app's languages for macOS."
 +++
 
 Your app's own texts are yours to translate, with any library. nd adds some of its own: menu bar
@@ -42,7 +42,24 @@ A menu titled with your translation of `File` or `Edit` is the standard File or 
 with the English title is.
 
 macOS writes some texts itself, such as the items it adds to the Edit and Window menus, its file
-dialogs, and its About panel.
+dialogs, and its About panel. They follow the [languages you declare](#declare-your-languages).
+
+## Declare your languages
+
+`languages` in `nativedesktop.toml` names the languages your app comes in, as BCP 47 tags, with the
+one it falls back to first:
+
+```toml
+[app]
+id = "dev.example.notes"
+languages = ["en", "nl", "pt-BR"]
+```
+
+`nd package mac` writes them to the bundle's `Info.plist` as
+[`CFBundleLocalizations`](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundlelocalizations),
+and the first as `CFBundleDevelopmentRegion`. macOS then offers them for the app in System Settings
+under **Language & Region**, and shows its own texts in the app in the language that the user chose.
+It needs no `.lproj` folders.
 
 ## Test that none is missing
 
