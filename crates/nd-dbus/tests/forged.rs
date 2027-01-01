@@ -169,7 +169,7 @@ fn a_portal_that_could_not_ask_is_no_user_who_cancelled() {
         let token = RequestToken::new();
         let path = format!("/org/freedesktop/portal/desktop/request/{}/{}", APP[1..].replace('.', "_"), token.as_str());
         let conn = connect(move |call| {
-            let mut messages = bus_answers(call, &[(PORTAL, OWNER)]);
+            let mut messages: Vec<Message> = bus_answers(call, &[(PORTAL, OWNER)]).into_iter().collect();
             if member(call) == "Choose" {
                 let none: HashMap<&str, Value<'_>> = HashMap::new();
                 messages.push(returns(call, OWNER, &zbus::zvariant::ObjectPath::try_from(path.as_str()).unwrap()));
