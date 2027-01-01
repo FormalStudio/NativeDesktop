@@ -19,7 +19,19 @@ pub fn startup() {
     if crate::compiled_out().is_some() {
         return;
     }
+    // Velopack logs an error for an app from a distribution's package. Only Windows has hooks to run
+    // for an app that is not installed yet.
+    #[cfg(target_os = "linux")]
+    if !packaged() {
+        return;
+    }
     VelopackApp::build().run();
+}
+
+#[cfg(target_os = "linux")]
+fn packaged() -> bool {
+    use velopack::locator::{LocationContext, auto_locate_app_manifest};
+    !matches!(auto_locate_app_manifest(LocationContext::FromCurrentExe), Err(velopack::Error::NotInstalled(_)))
 }
 
 /// A newer release on the app's channel.
@@ -226,6 +238,12 @@ extern "C" fn apply_at_exit() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_outside_an_appimage_has_no_updates_to_apply() {
+        assert!(!packaged());
+    }
 
     #[test]
     fn whats_new_shows_once_for_the_version_it_was_recorded_for() {
