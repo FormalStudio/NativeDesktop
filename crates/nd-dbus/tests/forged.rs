@@ -160,3 +160,25 @@ fn only_the_portal_says_what_the_user_chose() {
     let results = block_on(portal_request(&conn, "org.freedesktop.portal.Test", "Choose", &token, &())).unwrap();
     assert_eq!(u32::try_from(&results.expect("not cancelled")["token"]).unwrap(), 7);
 }
+
+/// The portal answers 1 when the user closed the dialog, and 2 when it could not ask at all.
+#[test]
+fn a_portal_that_could_not_ask_is_no_user_who_cancelled() {
+    const PORTAL: &str = "org.freedesktop.portal.Desktop";
+    let answer = |code: u32| {
+        let token = RequestToken::new();
+        let path = format!("/org/freedesktop/portal/desktop/request/{}/{}", APP[1..].replace('.', "_"), token.as_str());
+        let conn = connect(move |call| {
+            let mut messages = bus_answers(call, &[(PORTAL, OWNER)]);
+            if member(call) == "Choose" {
+                let none: HashMap<&str, Value<'_>> = HashMap::new();
+                messages.push(returns(call, OWNER, &zbus::zvariant::ObjectPath::try_from(path.as_str()).unwrap()));
+                messages.push(signal(OWNER, &path, "org.freedesktop.portal.Request", "Response", &(code, none)));
+            }
+            messages
+        });
+        block_on(portal_request(&conn, "org.freedesktop.portal.Test", "Choose", &token, &()))
+    };
+    assert!(matches!(answer(1), Ok(None)));
+    assert!(answer(2).is_err());
+}

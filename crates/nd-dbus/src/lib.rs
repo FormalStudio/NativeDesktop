@@ -264,7 +264,8 @@ impl RequestToken {
 }
 
 /// Calls a portal's method that asks the user, whose options carry `token` as their `handle_token`,
-/// and waits for the answer: `None` when the user cancelled.
+/// and waits for the answer: `None` when the user cancelled. That the portal ended the request in another
+/// way is an error.
 pub async fn portal_request(
     conn: &Connection,
     interface: &'static str,
@@ -293,7 +294,11 @@ pub async fn portal_request(
             && message.header().path().is_some_and(|p| p.as_str() == path)
         {
             let (code, results): (u32, HashMap<String, OwnedValue>) = message.body().deserialize()?;
-            return Ok((code == 0).then_some(results));
+            return match code {
+                0 => Ok(Some(results)),
+                1 => Ok(None),
+                code => Err(Error::Failure(format!("the portal ended the request with {code}"))),
+            };
         }
     }
     Err(Error::Failure("the portal left before the user answered".into()))
