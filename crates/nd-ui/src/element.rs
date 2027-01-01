@@ -1262,7 +1262,14 @@ impl<P> InteractiveElement for NativeElement<P> {
 }
 
 impl<P: AnyProps> IntoElement for NativeElement<P> {
-    fn into_any_element(self) -> AnyElement {
+    fn into_any_element(mut self) -> AnyElement {
+        if self.dispatch.focusable.is_some()
+            && self.kind.semantics(&self.props).is_some_and(|s| {
+                s.enabled == Some(false) || s.role == Some(crate::Role::Text) && self.dispatch.actions.is_empty()
+            })
+        {
+            self.dispatch.focusable = None;
+        }
         AnyElement::node(NodeElement {
             kind: NodeKind::Widget(self.kind),
             key: self.key,
@@ -1424,6 +1431,10 @@ impl InteractiveElement for Button {
 
 impl IntoElement for Button {
     fn into_any_element(mut self) -> AnyElement {
+        if !self.0.props.enabled {
+            self.0.dispatch.focusable = None;
+            self.0.dispatch.roles.default_button = false;
+        }
         self.0.props.style = self.0.style.clone();
         self.0.into_any_element()
     }

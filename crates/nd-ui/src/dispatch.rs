@@ -84,8 +84,7 @@ impl Default for Focusable {
     }
 }
 
-/// The last input that moved things: decides whether focus shows a ring. A click focuses
-/// quietly; Tab, or any key, shows where focus is (`:focus-visible` semantics).
+/// Only keyboard navigation shows focus. Moving focus from code starts a new interaction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InputModality {
     #[default]
@@ -500,9 +499,11 @@ impl<C: 'static> DispatchTree<C> {
             None => len - 1,
         };
         self.set_focus(Some(order[next as usize]));
+        self.modality = InputModality::Keyboard;
     }
 
     fn set_focus(&mut self, node: Option<NodeId>) {
+        self.modality = InputModality::Pointer;
         if self.focused != node {
             self.focused = node;
             self.focus_change = Some(node);
@@ -562,7 +563,11 @@ impl<C: 'static> DispatchTree<C> {
     /// Matches `keystroke` against the keymap in the focused node's contexts and dispatches
     /// the bound action. Runs before the platform's own key handling.
     pub fn dispatch_key(&mut self, keystroke: &Keystroke, cx: &mut C) -> KeyDispatch {
-        self.modality = InputModality::Keyboard;
+        if !keystroke.modifiers.modified()
+            && matches!(keystroke.key.as_str(), "left" | "right" | "up" | "down" | "home" | "end" | "space" | "enter")
+        {
+            self.modality = InputModality::Keyboard;
+        }
         let contexts = self.context_stack();
         let mut input = std::mem::take(&mut self.pending);
         let had_pending = !input.is_empty();

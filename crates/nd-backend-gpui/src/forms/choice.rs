@@ -43,7 +43,6 @@ pub(crate) fn select(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window
 /// Arrow keys step the selection, wrapping at the ends.
 fn arrows(sink: Sink, selected: usize, count: usize) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
     move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-        sink.keyboard();
         window.refresh();
         let step = match event.keystroke.key.as_str() {
             "left" | "up" => count - 1,

@@ -152,7 +152,7 @@ pub(crate) fn label(b: &Build, id: NodeId, p: &LabelProps) -> gpui::AnyElement {
 }
 
 fn clamped_label(text: gpui::Div, lines: u16) -> gpui::Div {
-    text.line_clamp(usize::from(lines)).text_ellipsis()
+    if lines == 1 { text.truncate() } else { text.line_clamp(usize::from(lines)).text_ellipsis() }
 }
 
 #[test]

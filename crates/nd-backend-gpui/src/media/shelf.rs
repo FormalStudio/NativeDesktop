@@ -16,6 +16,7 @@ use crate::nav::Marks;
 use crate::render::Build;
 
 /// How long after the last sideways wheel a scroll counts as ended.
+#[cfg(not(target_os = "linux"))]
 const SETTLE: Duration = Duration::from_millis(150);
 /// Paging and settling glide over this long.
 const GLIDE: Duration = Duration::from_millis(300);
@@ -107,7 +108,12 @@ pub(super) fn shelf(
     let width = p.content_width(viewport.size.width.as_f32());
     let max = s.scroll.max_offset().x.as_f32().abs();
     let mut offset = -s.scroll.offset().x.as_f32();
-    let cards: Vec<Rect> = (0..s.scroll.children_count())
+    let gutter = p.pages.filter(|_| paged).map_or(0., |pages| {
+        let visible = children.len().saturating_sub(pages.last());
+        (1. - pages.fraction * visible as f32).max(0.) / 2.
+    });
+    let edge = usize::from(gutter > 0.);
+    let cards: Vec<Rect> = (edge..s.scroll.children_count().saturating_sub(edge))
         .filter_map(|i| s.scroll.bounds_for_item(i))
         .map(|c| {
             let x = (c.origin.x - viewport.origin.x).as_f32();
@@ -151,12 +157,18 @@ pub(super) fn shelf(
             s.wheeled = None;
             p.handle.applied(seq);
         }
-        if p.snap && s.glide.is_none() && s.wheeled.is_some_and(|t| now.saturating_duration_since(t) >= SETTLE) {
+        #[cfg(target_os = "linux")]
+        let released = s.wheeled.is_some() && !b.backend.gestures.tracking_scroll(b.window_id, id);
+        #[cfg(not(target_os = "linux"))]
+        let released = s.wheeled.is_some_and(|t| now.saturating_duration_since(t) >= SETTLE);
+        if p.snap && s.glide.is_none() && released {
             s.wheeled = None;
             let to = snap_offset(offset, &cards, inset, max, 0);
             if (to - offset).abs() > 0.5 {
                 s.glide = Some(Glide { from: offset, to, start: now });
             }
+        } else if !p.snap {
+            s.wheeled = None;
         } else if s.wheeled.is_some() {
             window.request_animation_frame();
         }
@@ -215,6 +227,9 @@ pub(super) fn shelf(
         let handle = p.handle.clone();
         let sink = ctl.sink.clone();
         scroller = scroller.track_focus(ctl.focus()).on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if event.keystroke.modifiers.modified() {
+                return;
+            }
             match event.keystroke.key.as_str() {
                 "left" => handle.page(-1),
                 "right" => handle.page(1),
@@ -223,33 +238,44 @@ pub(super) fn shelf(
                 _ => return,
             }
             sink.take_focus(window, cx);
-            sink.keyboard();
             cx.stop_propagation();
             window.refresh();
         });
     }
     #[cfg(target_os = "linux")]
-    let wheel = {
+    {
         // GPUI would move the shelf before the page's scroll handler can arbitrate the swipe.
         scroller.style().overflow.x = Some(gpui::Overflow::Hidden);
-        let state = state.clone();
-        let line_height = window.line_height();
-        let routed = b.theme().preset == nd_theme::Preset::Adwaita;
-        move |event: &ScrollEvent, window: &mut Window, _: &mut App| {
-            if !routed
-                && let gpui::ScrollDelta::Lines(lines) = event.delta
-                && lines.x != 0.
-            {
-                state.borrow_mut().scroll_by(-lines.x * line_height.as_f32());
-                window.refresh();
-            }
-        }
-    };
+    }
+    #[cfg(target_os = "linux")]
+    let routed = b.theme().preset == nd_theme::Preset::Adwaita;
     #[cfg(not(target_os = "linux"))]
-    let wheel = {
+    {
         scroller.style().restrict_scroll_to_axis = Some(true);
+    }
+    let handle = p.handle.clone();
+    let snap = p.snap;
+    let wheel = {
         let state = state.clone();
-        move |event: &ScrollEvent, window: &mut Window, _: &mut App| {
+        move |event: &ScrollEvent, window: &mut Window, cx: &mut App| {
+            if let gpui::ScrollDelta::Lines(lines) = event.delta
+                && lines.x.abs() > lines.y.abs()
+                && !event.modifiers.modified()
+            {
+                if snap {
+                    handle.page(if lines.x < 0. { 1 } else { -1 });
+                    window.refresh();
+                    cx.stop_propagation();
+                    return;
+                }
+                #[cfg(target_os = "linux")]
+                if !routed {
+                    state.borrow_mut().scroll_by(-lines.x * window.line_height().as_f32());
+                    window.refresh();
+                    cx.stop_propagation();
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
             if event.delta.pixel_delta(px(20.)).x != px(0.) {
                 let mut s = state.borrow_mut();
                 s.wheeled = Some(Instant::now());
@@ -258,7 +284,9 @@ pub(super) fn shelf(
             }
         }
     };
-    let scroller = scroller.on_scroll(wheel).children(children);
+    // GPUI measures the union of child boxes. Equal end spacers keep the full pitch at both ends.
+    let spacer = || (gutter > 0.).then(|| div().flex_none().w(gpui::relative(gutter)));
+    let scroller = scroller.on_scroll(wheel).children(spacer()).children(children).children(spacer());
 
     let theme = b.grounded(nd_theme::Ground::Overlay, || b.theme());
     let fill = theme.surface.overlay;
@@ -281,13 +309,17 @@ pub(super) fn shelf(
                 .rounded_full()
                 .bg(fill)
                 .border_1()
-                .border_color(theme.border.subtle)
+                .border_color(theme.border.strong)
                 .flex()
                 .items_center()
                 .justify_center()
                 .occlude()
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
+                .children(
+                    (ctl.ring() && (direction > 0) == forward)
+                        .then(|| crate::forms::toggle::focus_visual(ctl.look, px(ARROW / 2.))),
+                )
                 .child(glyph(g, px(16.), ink, ctl.look.glyph_stroke))
                 .on_click(move |_, window, _| {
                     handle.page(direction);
@@ -299,8 +331,6 @@ pub(super) fn shelf(
     // the shelf's own hitbox, so its hover state would drop under them.
     #[cfg(target_os = "linux")]
     let bound = (theme.preset == nd_theme::Preset::Adwaita).then(|| (b.backend.gestures.clone(), b.window_id));
-    #[cfg(target_os = "linux")]
-    let snap = p.snap;
     let tracker = {
         let state = state.clone();
         #[cfg(target_os = "linux")]
@@ -369,10 +399,6 @@ pub(super) fn shelf(
     let root = root.child(scroller).child(tracker);
     #[cfg(target_os = "linux")]
     let root = root.children(b.overshoot(id, &p.style, window));
-    let root = root.children((paged && ctl.ring()).then(|| {
-        let ring = crate::forms::toggle::focus_visual(ctl.look, ctl.look.radius);
-        if p.bleed > 0. { ring.left_0().right_0() } else { ring }
-    }));
     root.children((shows && back).then(|| arrow("back", Glyph::ChevronLeft, -1, "Scroll back")))
         .children((shows && forward).then(|| arrow("forward", Glyph::ChevronRight, 1, "Scroll forward")))
         .into_any_element()

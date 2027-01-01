@@ -1391,18 +1391,18 @@ mod media {
         let mut rig = Rig { cx, host, window, log: Rc::default(), view: Rc::default() };
         rig.settle();
         assert_eq!(rig.node("photos").bounds.unwrap().size.width, 448.);
-        assert_eq!(rig.node("slide-0").bounds.unwrap().origin.x, 24.);
+        assert_eq!(rig.node("slide-0").bounds.unwrap().origin.x, 44.);
         assert_eq!(rig.node("slide-0").bounds.unwrap().size.width, 360.);
         let dot = rig.node("photos-page-1").bounds.unwrap();
         rig.click_point(Point { x: dot.origin.x + 12., y: dot.origin.y + 12. });
         rig.settle_until("second picture", |_| handle.offset() == 360.);
         rig.keys(&["end"]);
-        rig.settle_until("last picture", |_| handle.offset() == 1040.);
+        rig.settle_until("last picture", |_| handle.offset() == 1080.);
         let last_stop = |rig: &Rig, width: f32| {
             let track = rig.node("photos").bounds.unwrap();
             let slide = rig.node("slide-3").bounds.unwrap();
             assert_eq!((track.origin.x, track.size.width), (0., width));
-            assert_eq!(slide.origin.x + slide.size.width, width - 24.);
+            assert_eq!(slide.origin.x + slide.size.width / 2., width / 2.);
             assert_eq!(handle.current_page(), 3);
         };
         last_stop(&rig, 448.);
@@ -1417,16 +1417,16 @@ mod media {
             rig.settle();
             last_stop(&rig, width);
         }
-        for (key, x) in [("right", 0.), ("left", 1040.), ("home", 0.)] {
+        for (key, x) in [("right", 0.), ("left", 1080.), ("home", 0.)] {
             rig.keys(&[key]);
             rig.settle_until(key, |_| handle.offset() == x);
         }
         rig.input(vec![SyntheticInput::Drag {
-            from: Point { x: 350., y: 80. },
+            from: Point { x: 440., y: 80. },
             to: Point { x: 100., y: 80. },
             steps: 6,
         }]);
-        rig.settle_until("drag past halfway", |_| [360., 720., 1040.].contains(&handle.offset()));
+        rig.settle_until("drag past halfway", |_| [360., 720., 1080.].contains(&handle.offset()));
     }
 
     pub fn shelf_arrow_pages() {
@@ -2001,30 +2001,369 @@ mod r3 {
             assert!(a >= 23.9 && b <= 576.1, "card {i} at {a}..{b}");
         }
     }
-    pub fn the_focus_ring_of_a_bleeding_carousel_is_seen() {
+    fn reduced(rig: &mut Rig) {
+        let mut theme = ThemeRegistry::new(Preset::Adwaita);
+        let mut os = OsTheme { scheme: Some(Scheme::Light), ..theme.os().clone() };
+        os.metrics.reduce_motion = Some(true);
+        theme.set_os(os);
+        rig.host.backend().set_theme(theme);
+        rig.settle();
+    }
+
+    fn shot(rig: &mut Rig) -> image::RgbaImage {
+        let win = rig.host.window_handle(rig.window).unwrap();
+        rig.cx.capture_screenshot(win).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn release_starts_settling_at_the_lift() {
+        for (share, expected) in [(0.36, 0), (0.54, 1), (0.82, 1)] {
+            let (mut rig, handle) = bleeding(4, 1, false);
+            rig.host.backend().set_theme(ThemeRegistry::new(Preset::Adwaita));
+            rig.settle();
+            let scroll = |phase, dx| {
+                PlatformInput::Scroll(ScrollEvent {
+                    position: gpoint(gpx(230.), gpx(60.)),
+                    delta: ScrollDelta::Pixels(gpoint(gpx(dx), gpx(0.))),
+                    source: ScrollSource::Pointer,
+                    touch_phase: phase,
+                    modifiers: Modifiers::default(),
+                })
+            };
+            rig.dispatch(scroll(TouchPhase::Started, 0.));
+            for _ in 0..3 {
+                rig.dispatch(scroll(TouchPhase::Moved, -552. * share / 3.));
+            }
+            let at = handle.offset();
+            assert!((at - 552. * share).abs() < 1., "{at} during swipe {share}");
+            rig.dispatch(scroll(TouchPhase::Ended, 0.));
+            let x = handle.offset();
+            assert!(if expected == 0 { x < at } else { x > at }, "stalled at {x} on release from {at}");
+            rig.settle_until("the nearest page", |_| handle.offset() == expected as f32 * 552.);
+            assert_eq!(handle.current_page(), expected);
+        }
+    }
+
+    pub fn tab_marks_each_control_and_a_quiet_focus_preserves_accessibility() {
+        if crate::common::no_captures() {
+            return;
+        }
+        let (mut rig, _, _) = page(600., |_, _| {
+            v_flex()
+                .p(px(20.))
+                .gap(px(16.))
+                .items_start()
+                .child(nd_components::label("Passive").focusable())
+                .child(button("button", "Save").focusable())
+                .child(nd_components::checkbox("check", "Check").focusable())
+                .child(nd_components::select("select", ["Expressive", "Classic"]).focusable())
+                .child(nd_components::switch("toggle").focusable())
+                .child(nd_components::link("link", "Details").focusable())
+                .child(nd_components::forms::text_field("text").w(px(160.)))
+                .into_any_element()
+        });
+        reduced(&mut rig);
+        let w = rig.window;
+        let ids = ["button", "check", "select", "toggle", "link", "text"];
+        let stops = rig.host.read(|app| app.focus_order(w));
+        assert_eq!(stops, ids.map(|id| rig.id(id)));
+        for id in ids {
+            rig.keys(&["tab"]);
+            assert!(rig.node(id).focused, "Tab missed {id}");
+            assert!(rig.host.read(|app| app.focus_visible(w)), "Tab has no focus marker on {id}");
+            let keyed = shot(&mut rig);
+            rig.cx.update(|cx| rig.host.update(cx, |app| assert!(app.focus_id(w, id))));
+            rig.settle();
+            assert!(rig.node(id).focused, "focus lost on {id}");
+            assert!(!rig.host.read(|app| app.focus_visible(w)), "focus_id left a marker on {id}");
+            let quiet = shot(&mut rig);
+            if let Some(dir) = std::env::var_os("ND_SHOTS") {
+                keyed.save(std::path::Path::new(&dir).join(format!("{id}-tab.png"))).unwrap();
+                quiet.save(std::path::Path::new(&dir).join(format!("{id}-quiet.png"))).unwrap();
+            }
+            let b = rig.node(id).bounds.unwrap();
+            let scale = quiet.width() as f32 / 600.;
+            let changed = keyed
+                .enumerate_pixels()
+                .filter(|(x, y, px)| {
+                    let (u, v) = (*x as f32 / scale - b.origin.x, *y as f32 / scale - b.origin.y);
+                    u >= -5.
+                        && u <= b.size.width + 5.
+                        && v >= -5.
+                        && v <= b.size.height + 5.
+                        && quiet.get_pixel(*x, *y) != *px
+                })
+                .count();
+            assert!(changed > 10, "no visible keyboard ring on {id}");
+            rig.cx.update(|cx| rig.host.update(cx, |app| app.window_activated(w)));
+            rig.settle();
+            assert!(!rig.host.read(|app| app.focus_visible(w)));
+        }
+        rig.keys(&["tab"]);
+        let active = shot(&mut rig);
+        rig.cx.update(|cx| rig.host.update(cx, |app| app.window_activated(w)));
+        rig.settle();
+        let quiet = shot(&mut rig);
+        assert!(active != quiet);
+        rig.keys(&["shift-tab", "tab"]);
+        rig.click_point(rig.at("button", 0.5, 0.5));
+        rig.pointer(PointerPhase::Move, Point { x: 550., y: 250. });
+        rig.settle();
+        assert!(quiet == shot(&mut rig), "a pointer press left the keyboard ring");
+        rig.click_point(rig.at("select", 0.5, 0.5));
+        rig.keys(&["escape"]);
+        rig.pointer(PointerPhase::Move, Point { x: 550., y: 250. });
+        rig.settle();
+        assert!(quiet == shot(&mut rig), "closing a clicked select added an outline");
+    }
+
+    pub fn a_picture_button_keeps_its_name_without_a_hover_fill() {
+        if crate::common::no_captures() {
+            return;
+        }
+        use nd_components::ButtonExt;
+        let (mut rig, _, hits) = page(600., |h, hits| {
+            let hit = count(hits);
+            nd_components::carousel("gallery", h)
+                .height(160.)
+                .child(
+                    button("picture", "")
+                        .borderless()
+                        .tooltip("Enlarge picture 1")
+                        .focusable()
+                        .size_full()
+                        .on_click(move |_: &ClickEvent, _, _| hit()),
+                )
+                .into_any_element()
+        });
+        reduced(&mut rig);
+        assert_eq!(rig.node("picture").name, "Enlarge picture 1");
+        let before = shot(&mut rig);
+        let at = rig.at("picture", 0.5, 0.5);
+        rig.pointer(PointerPhase::Move, at);
+        rig.cx.advance_clock(Duration::from_secs(2));
+        rig.settle();
+        assert!(before == shot(&mut rig), "hover changed the picture");
+        rig.keys(&["tab", "space"]);
+        assert_eq!(hits.get(), 1);
+    }
+
+    pub fn pointer_paging_never_outlines_the_carousel() {
+        if crate::common::no_captures() {
+            return;
+        }
+        let (mut rig, handle) = bleeding(2, 1, false);
+        reduced(&mut rig);
+        let quiet = shot(&mut rig);
+        let check = |rig: &mut Rig| {
+            let frame = shot(rig);
+            let scale = frame.width() as f32 / 600.;
+            for x in 0..6 {
+                for y in [10, 110] {
+                    let (u, v) = ((x as f32 * scale) as u32, (y as f32 * scale) as u32);
+                    assert_eq!(quiet.get_pixel(u, v), frame.get_pixel(u, v));
+                }
+            }
+            assert!(!rig.host.read(|app| app.focus_visible(rig.window)));
+        };
+        rig.click_point(rig.at("c-page-1", 0.5, 0.5));
+        rig.settle_until("second page", |_| handle.current_page() == 1);
+        check(&mut rig);
+        rig.keys(&["home"]);
+        rig.settle_until("first page", |_| handle.current_page() == 0);
+        let arrow = Point { x: 576., y: 60. };
+        rig.pointer(PointerPhase::Move, arrow);
+        rig.click_point(arrow);
+        rig.settle_until("last page", |_| handle.current_page() == 1);
+        check(&mut rig);
+        rig.click_point(arrow);
+        check(&mut rig);
+    }
+
+    pub fn activating_a_dot_by_keyboard_keeps_its_ring() {
+        let (mut rig, handle) = bleeding(2, 1, false);
+        rig.keys(&["tab", "tab", "tab"]);
+        assert!(rig.node("c-page-1").focused);
+        rig.keys(&["space"]);
+        rig.settle_until("second page", |_| handle.current_page() == 1);
+        assert!(rig.node("c-page-1").focused);
+        assert!(rig.host.read(|app| app.focus_visible(rig.window)));
+    }
+
+    pub fn combo_selection_keeps_the_page() {
+        let (mut rig, handle, _) = page(600., |h, _| {
+            nd_components::carousel("c", h)
+                .height(120.)
+                .children((0..3).map(|i| {
+                    nd_components::forms::combo_box(format!("combo-{i}"), ["one", "two"])
+                        .text("some words long enough to select by dragging")
+                        .w(px(450.))
+                }))
+                .into_any_element()
+        });
+        let (from, to) = (rig.at("combo-0", 0.8, 0.5), rig.at("combo-0", 0.02, 0.5));
+        rig.input(vec![SyntheticInput::Drag { from, to, steps: 8 }]);
+        rest(&mut rig);
+        assert_eq!(handle.offset(), 0.);
+    }
+
+    pub fn modified_keys_leave_the_carousel_alone() {
+        let (mut rig, handle) = bleeding(4, 1, false);
+        rig.click_point(rig.at("c-page-1", 0.5, 0.5));
+        rest(&mut rig);
+        for key in ["ctrl-right", "alt-left", "shift-end", "ctrl-home"] {
+            rig.keys(&[key]);
+            assert_eq!(handle.destination_page(), 1, "{key}");
+        }
+    }
+
+    pub fn visible_neighbours_take_clicks_and_drags() {
+        for cards in [1, 3] {
+            let (mut rig, handle, hits) = page(800., move |h, hits| {
+                let hits = hits.clone();
+                let slides = (0..6).map(move |i| {
+                    let hits = hits.clone();
+                    div().size_full().on_tap(move |_, _, _| hits.set(i))
+                });
+                v_flex()
+                    .w_full()
+                    .px(px(200.))
+                    .child(
+                        v_flex().w_full().child(
+                            nd_components::carousel("c", h)
+                                .bleed(200.)
+                                .per_view(cards)
+                                .peek(0.1)
+                                .height(120.)
+                                .children(slides),
+                        ),
+                    )
+                    .into_any_element()
+            });
+            let from = Point { x: 640., y: 30. };
+            rig.click_point(from);
+            assert_eq!(hits.get(), cards);
+            rig.input(vec![SyntheticInput::Drag { from, to: Point { x: 350., y: 30. }, steps: 8 }]);
+            rest(&mut rig);
+            assert!(handle.current_page() > 0);
+        }
+    }
+
+    pub fn a_shelf_card_beyond_the_column_still_opens() {
+        let (mut rig, _, hits) = page(800., |h, hits| {
+            let hits = hits.clone();
+            v_flex()
+                .w_full()
+                .px(px(200.))
+                .child(v_flex().w_full().child(shelf("apps", h).bleed(200.).h(px(120.)).children((0..6).map(
+                    move |i| {
+                        let hits = hits.clone();
+                        div().w(px(150.)).h_full().flex_none().on_tap(move |_, _, _| hits.set(i))
+                    },
+                ))))
+                .into_any_element()
+        });
+        rig.click_point(Point { x: 680., y: 30. });
+        assert_eq!(hits.get(), 3);
+    }
+
+    pub fn a_one_line_caption_uses_its_natural_width() {
+        if crate::common::no_captures() {
+            return;
+        }
+        let title = "File management in Dolphin";
+        let (mut rig, _, _) = page(600., move |h, _| {
+            v_flex()
+                .w_full()
+                .items_center()
+                .child(nd_components::carousel("gallery", h).height(120.).child(div().size_full()))
+                .child(nd_components::label(title).secondary().lines(1).id("caption"))
+                .child(nd_components::label(title).secondary().id("plain"))
+                .into_any_element()
+        });
+        let caption = rig.node("caption").bounds.unwrap();
+        let plain = rig.node("plain").bounds.unwrap();
+        assert_eq!(caption.size, plain.size);
+        let image = shot(&mut rig);
+        let scale = image.width() as f32 / 600.;
+        let row = |top: f32| {
+            image::imageops::crop_imm(
+                &image,
+                0,
+                (top * scale) as u32,
+                image.width(),
+                (plain.size.height * scale) as u32,
+            )
+            .to_image()
+        };
+        assert!(row(caption.origin.y) == row(plain.origin.y));
+    }
+
+    pub fn first_and_last_pictures_align_with_the_dots() {
+        let (mut rig, _, _) = page(600., |h, _| {
+            v_flex()
+                .w_full()
+                .px(px(100.))
+                .child(
+                    nd_components::carousel("c", h)
+                        .bleed(100.)
+                        .height(120.)
+                        .peek(0.2)
+                        .children((0..3).map(|i| div().id(format!("s-{i}")).size_full())),
+                )
+                .into_any_element()
+        });
+        let centre = rig.at("c-page-1", 0.5, 0.5).x;
+        assert_eq!(rig.at("s-0", 0.5, 0.5).x, centre);
+        rig.click_point(rig.at("c-page-2", 0.5, 0.5));
+        rest(&mut rig);
+        assert_eq!(rig.at("s-2", 0.5, 0.5).x, centre);
+    }
+
+    pub fn a_sideways_wheel_pages_but_a_vertical_wheel_does_not() {
+        let (mut rig, handle) = bleeding(4, 1, false);
+        for (dx, dy, page) in [(0., -1., 0), (-1., 0., 1), (1., 0., 0)] {
+            rig.dispatch(PlatformInput::Scroll(ScrollEvent {
+                position: gpoint(gpx(230.), gpx(60.)),
+                delta: ScrollDelta::Lines(gpoint(dx, dy)),
+                source: ScrollSource::Pointer,
+                touch_phase: TouchPhase::Moved,
+                modifiers: Modifiers::default(),
+            }));
+            assert_eq!(handle.destination_page(), page);
+            rest(&mut rig);
+            assert_eq!(handle.current_page(), page);
+        }
+    }
+
+    pub fn keyboard_focus_marks_the_arrow_without_framing_the_track() {
+        if crate::common::no_captures() {
+            return;
+        }
         for bleed in [0., 24.] {
             let (mut rig, _, _) = page(600., move |h, _| {
                 let c = nd_components::carousel("c", h).height(120.).children((0..4).map(|_| div().size_full()));
                 v_flex().w_full().p(px(24.)).child(if bleed > 0. { c.bleed(bleed) } else { c }).into_any_element()
             });
             let handle = rig.host.window_handle(rig.window).unwrap();
-            let before = rig.cx.capture_screenshot(handle).unwrap();
             let window = rig.window;
             rig.cx.update(|cx| rig.host.update(cx, |app| assert!(app.focus_id(window, "c"))));
-            rig.keys(&["right"]);
+            rest(&mut rig);
+            let before = rig.cx.capture_screenshot(handle).unwrap();
+            rig.keys(&["home"]);
             rest(&mut rig);
             let after = rig.cx.capture_screenshot(handle).unwrap();
             let scale = after.width() as f32 / 600.;
             if let Some(dir) = std::env::var_os("ND_SHOTS") {
                 after.save(std::path::Path::new(&dir).join(format!("ring-{bleed}.png"))).unwrap();
             }
-            // The middle of the carousel's height, where only the ring's left and right sides can differ.
-            let y = ((24. + 60.) * scale) as u32;
-            let inset = if bleed == 0. { 21. } else { 1. };
-            let x = (inset * scale) as u32;
-            for x in [x, after.width() - 1 - x] {
-                assert_ne!(before.get_pixel(x, y), after.get_pixel(x, y), "ring at {x}, bleed {bleed}");
-            }
+            let right = 576. + bleed;
+            let changed = |x: f32, y: f32| {
+                let (x, y) = ((x * scale) as u32, (y * scale) as u32);
+                before.get_pixel(x, y) != after.get_pixel(x, y)
+            };
+            assert!((1..48).any(|x| changed(right - x as f32, 84.)), "no ring at the arrow");
+            assert!(!(16..34).any(|y| changed(300., y as f32)), "ring around track");
         }
     }
 }
@@ -2122,7 +2461,32 @@ fn main() {
         ("r3::bleed_in_a_row_keeps_the_margin", r3::bleed_in_a_row_keeps_the_margin),
         ("r3::bleed_dots_stay_inside_the_margins", r3::bleed_dots_stay_inside_the_margins),
         ("r3::bleed_focus_brings_a_half_visible_card_in", r3::bleed_focus_brings_a_half_visible_card_in),
-        ("r3::the_focus_ring_of_a_bleeding_carousel_is_seen", r3::the_focus_ring_of_a_bleeding_carousel_is_seen),
+        #[cfg(target_os = "linux")]
+        ("r3::release_starts_settling_at_the_lift", r3::release_starts_settling_at_the_lift),
+        (
+            "r3::tab_marks_each_control_and_a_quiet_focus_preserves_accessibility",
+            r3::tab_marks_each_control_and_a_quiet_focus_preserves_accessibility,
+        ),
+        (
+            "r3::a_picture_button_keeps_its_name_without_a_hover_fill",
+            r3::a_picture_button_keeps_its_name_without_a_hover_fill,
+        ),
+        ("r3::pointer_paging_never_outlines_the_carousel", r3::pointer_paging_never_outlines_the_carousel),
+        ("r3::a_shelf_card_beyond_the_column_still_opens", r3::a_shelf_card_beyond_the_column_still_opens),
+        ("r3::a_one_line_caption_uses_its_natural_width", r3::a_one_line_caption_uses_its_natural_width),
+        ("r3::activating_a_dot_by_keyboard_keeps_its_ring", r3::activating_a_dot_by_keyboard_keeps_its_ring),
+        ("r3::combo_selection_keeps_the_page", r3::combo_selection_keeps_the_page),
+        ("r3::modified_keys_leave_the_carousel_alone", r3::modified_keys_leave_the_carousel_alone),
+        ("r3::visible_neighbours_take_clicks_and_drags", r3::visible_neighbours_take_clicks_and_drags),
+        ("r3::first_and_last_pictures_align_with_the_dots", r3::first_and_last_pictures_align_with_the_dots),
+        (
+            "r3::a_sideways_wheel_pages_but_a_vertical_wheel_does_not",
+            r3::a_sideways_wheel_pages_but_a_vertical_wheel_does_not,
+        ),
+        (
+            "r3::keyboard_focus_marks_the_arrow_without_framing_the_track",
+            r3::keyboard_focus_marks_the_arrow_without_framing_the_track,
+        ),
         ("media::goldens", media::goldens),
         ("media::app_bar_goldens", media::app_bar_goldens),
     ];

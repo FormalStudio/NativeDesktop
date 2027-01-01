@@ -707,6 +707,7 @@ pub(crate) struct Build<'a> {
     pub(crate) picture: bool,
     /// Set while assistive technology reads the window.
     pub(crate) focus: Option<crate::a11y::Focus>,
+    pub(crate) keyboard: bool,
 }
 
 impl<'a> Build<'a> {
@@ -763,6 +764,7 @@ impl<'a> Build<'a> {
             ghost: false,
             picture: false,
             focus: None,
+            keyboard: false,
         }
     }
 
@@ -1815,6 +1817,8 @@ impl<'a> Build<'a> {
         };
         // An empty button may sit over custom content. Its tooltip names the control for
         // accessibility without putting a caption on the content.
+        let overlay =
+            props.label.is_empty() && props.icon.is_none() && matches!(props.bezel, Bezel::Borderless | Bezel::Plain);
         let label = if props.icon.is_none() { props.label.clone() } else { name.clone() };
         let (fill, ink) = match explicit {
             Some(fill) => (fill, props.style.text.color.unwrap_or_else(|| readable_ink(fill))),
@@ -1938,7 +1942,8 @@ impl<'a> Build<'a> {
             button = button.rounded_full();
         }
         let mut button = crate::forms::with_style(button, &props.style);
-        if matches!(theme.preset, Preset::Adwaita | Preset::Fluent)
+        if !overlay
+            && matches!(theme.preset, Preset::Adwaita | Preset::Fluent)
             && let Some(text) = props.tooltip.clone()
         {
             button = crate::overlay::hover_tip(button, &theme, text);
@@ -1963,7 +1968,7 @@ impl<'a> Build<'a> {
         // A toolbar click must leave keyboard focus in the text field.
         if fluent.is_none() {
             let (ctl, _) = self.ctl(id, true, window, cx, || ());
-            if ctl.focused && adwaita.is_some() {
+            if ctl.ring() && theme.preset == Preset::Adwaita {
                 let own = props.style.corner_radii.top_left.map(|r| r.to_pixels(window.rem_size()));
                 let radius = own.unwrap_or(if circle { px(17.) } else { theme.radius.md });
                 button = button.child(nd_adwaita::button::focus_ring(&ctl.look, kind, radius));
@@ -1986,7 +1991,9 @@ impl<'a> Build<'a> {
         let fades = self.backend.fades.clone();
         let pointer = fades.pointer(id);
         let rest = if bezel || checked { fill } else { with_alpha(fill, 0.) };
-        let target = if pointer.pressed {
+        let target = if overlay {
+            rest
+        } else if pointer.pressed {
             active
         } else if pointer.hovered {
             hover

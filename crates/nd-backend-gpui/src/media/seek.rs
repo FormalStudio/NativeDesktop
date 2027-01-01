@@ -209,7 +209,6 @@ pub(super) fn seek_bar(
         let keys = {
             let (sink, state, props) = (ctl.sink.clone(), state.clone(), props.clone());
             move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                sink.keyboard();
                 let direction = match event.keystroke.key.as_str() {
                     "left" => -1,
                     "right" => 1,

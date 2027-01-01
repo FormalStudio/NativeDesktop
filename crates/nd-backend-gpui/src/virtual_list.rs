@@ -843,7 +843,6 @@ impl gpui::Element for VirtualList {
                     return;
                 }
                 if pick.key(event, tree, page.saturating_sub(1).max(1), cx) {
-                    focus.keyboard();
                     cx.stop_propagation();
                     window.refresh();
                 }
@@ -924,7 +923,6 @@ impl gpui::Element for VirtualList {
             let at = event.position;
             let in_view = at.y.as_f32() >= view_rect.origin.y;
             if event.button == MouseButton::Left && in_view {
-                focus.pressed();
                 focus.take_focus(window, cx);
             }
             if tree

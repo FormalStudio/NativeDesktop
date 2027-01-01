@@ -218,9 +218,8 @@ fn hit_path(
 /// overlay pane, a full-size toast host) lets the gesture through to what is under it, as GPUI
 /// lets a click through an element with no hitbox.
 ///
-/// A child painted at no size is still searched: a toolbar split over libadwaita's panes takes
-/// no room itself and draws its items in the panes' header bars, so a tap on one (Messages'
-/// conversation title) has to reach it through the bar.
+/// A shelf can bleed through several columns. Only a clipping ancestor cuts off its children.
+/// A zero-size toolbar paints its children in the header bars of the panes it spans.
 fn descend(
     nodes: &HashMap<NodeId, Node>,
     drawn: Drawn<'_>,
@@ -228,21 +227,31 @@ fn descend(
     at: Point,
     takes: &dyn Fn(&NodeId) -> bool,
 ) -> Vec<NodeId> {
-    let mut first: Option<Vec<NodeId>> = None;
+    let mut first = None;
     if let Some(n) = nodes.get(&node) {
         for c in n.children.iter().rev() {
-            let Some(b) = drawn(*c).filter(|_| !nodes.get(c).is_some_and(hidden)) else { continue };
-            let (b, inside) = nodes.get(c).and_then(|n| scaled(n, &b, at)).unwrap_or((b, at));
-            if !contains(&b, at) {
-                if b.size.width <= 0. || b.size.height <= 0. {
-                    let path = descend(nodes, drawn, *c, inside, takes);
-                    if path.iter().any(takes) {
-                        return std::iter::once(node).chain(path).collect();
-                    }
+            let Some(child) = nodes.get(c).filter(|child| !hidden(child)) else { continue };
+            let Some(b) = drawn(*c) else { continue };
+            let (b, inside) = scaled(child, &b, at).unwrap_or((b, at));
+            let hit = contains(&b, at);
+            if !hit && b.size.width > 0. && b.size.height > 0. {
+                let Some(div) = child.props.downcast_ref::<DivProps>() else { continue };
+                let overflow = &div.style.overflow;
+                if ((at.x < b.origin.x || at.x >= b.origin.x + b.size.width)
+                    && overflow.x.unwrap_or_default() != gpui::Overflow::Visible)
+                    || ((at.y < b.origin.y || at.y >= b.origin.y + b.size.height)
+                        && overflow.y.unwrap_or_default() != gpui::Overflow::Visible)
+                {
+                    continue;
                 }
+            }
+            if !hit && child.children.is_empty() {
                 continue;
             }
             let path = descend(nodes, drawn, *c, inside, takes);
+            if !hit && path.len() == 1 {
+                continue;
+            }
             if path.iter().any(takes) {
                 return std::iter::once(node).chain(path).collect();
             }
@@ -492,6 +501,7 @@ impl Gestures {
                         || p.downcast_ref::<nd_components::SeekBarProps>().is_some()
                         || p.downcast_ref::<nd_components::TextFieldProps>().is_some()
                         || p.downcast_ref::<nd_components::TextAreaProps>().is_some()
+                        || p.downcast_ref::<nd_components::ComboBoxProps>().is_some()
                 })
             })
         {
@@ -595,7 +605,28 @@ impl Gestures {
 
     pub fn scroll(&self, window: WindowId, event: &gpui::ScrollEvent, tree: Tree<'_>) -> Vec<Output> {
         let at = Point { x: event.position.x.as_f32(), y: event.position.y.as_f32() };
-        self.with_scroll_hit(window, tree, at, |w, hit| w.scroll(event, at, self.now(), hit))
+        self.with_scroll_hit(window, tree, at, |w, hit| {
+            #[cfg(target_os = "linux")]
+            if event.touch_phase == TouchPhase::Ended
+                && let Some(target) = w.router.scroll_target()
+                && tree
+                    .0
+                    .get(&target)
+                    .and_then(|n| n.props.downcast_ref::<nd_components::ShelfProps>())
+                    .is_some_and(|p| p.snap)
+            {
+                // A snapping shelf supplies its own release motion. End tracking without a fling.
+                let mut lift = event.clone();
+                lift.touch_phase = TouchPhase::Cancelled;
+                return w.scroll(&lift, at, self.now(), hit);
+            }
+            w.scroll(event, at, self.now(), hit)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn tracking_scroll(&self, window: WindowId, node: NodeId) -> bool {
+        self.windows.borrow().get(&window).and_then(|w| w.router.scroll_target()) == Some(node)
     }
 
     pub fn trackpad(&self, window: WindowId, event: &gpui::TrackpadEvent, tree: Tree<'_>) -> Vec<Output> {
@@ -1228,6 +1259,33 @@ mod tests {
             files_move_out: false,
         };
         Node { kind: NodeKind::View, props: Rc::new(props), parent, children, shows: Default::default() }
+    }
+
+    #[test]
+    fn only_visible_overflow_takes_a_press() {
+        let (root, column, card) = (NodeId(1), NodeId(2), NodeId(3));
+        let bounds = HashMap::from([
+            (root, Rect::new(0., 0., 600., 100.)),
+            (column, Rect::new(100., 0., 400., 100.)),
+            (card, Rect::new(475., 0., 100., 100.)),
+        ]);
+        for clipped in [false, true] {
+            let mut parent = view(Some(root), vec![card], true);
+            let mut props = parent.props.downcast_ref::<DivProps>().unwrap().clone();
+            props.style.overflow.y = Some(gpui::Overflow::Hidden);
+            if clipped {
+                props.style.overflow.x = Some(gpui::Overflow::Hidden);
+            }
+            parent.props = Rc::new(props);
+            let nodes = HashMap::from([
+                (root, view(None, vec![column], false)),
+                (column, parent),
+                (card, view(Some(column), vec![], true)),
+            ]);
+            let hit = |x| hit_path(&nodes, &|n| bounds.get(&n).copied(), root, Point { x, y: 40. }, false, &|_| false);
+            assert_eq!(hit(530.), if clipped { vec![root] } else { vec![card, column, root] });
+            assert_eq!(hit(580.), vec![root]);
+        }
     }
 
     #[test]

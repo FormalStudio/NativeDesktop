@@ -83,7 +83,7 @@ impl Carousel {
         self
     }
 
-    /// Fraction of the viewport reserved for the following slide.
+    /// Fraction of the viewport reserved for neighbouring slides.
     pub fn peek(mut self, fraction: f32) -> Self {
         self.peek = fraction.clamp(0., 0.5);
         self
@@ -181,7 +181,9 @@ impl Carousel {
                     .opacity(if i == current { 1. } else { 0.48 })
                     .on_click(move |_: &ClickEvent, window, app| {
                         handle.scroll_to_item(i);
-                        window.focus_id(app, &id);
+                        if !app.focus_visible(window.id()) {
+                            window.focus_id(app, &id);
+                        }
                         refresh(window, app);
                     })
             }));

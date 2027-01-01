@@ -155,7 +155,6 @@ pub(crate) fn slider(b: &Build, id: NodeId, p: &SliderProps, window: &mut Window
     let keys = {
         let (sink, props) = (ctl.sink.clone(), p.clone());
         move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-            sink.keyboard();
             window.refresh();
             let step = props.step.filter(|s| *s > 0.).unwrap_or((props.max - props.min).abs() / 20.);
             let next = match event.keystroke.key.as_str() {
@@ -268,7 +267,6 @@ pub(crate) fn stepper(b: &Build, id: NodeId, p: &StepperProps, window: &mut Wind
     let keys = {
         let (sink, props) = (ctl.sink.clone(), p.clone());
         move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-            sink.keyboard();
             window.refresh();
             let next = match event.keystroke.key.as_str() {
                 "up" => props.value + props.step,
@@ -371,7 +369,6 @@ fn number_box(
     let keys = {
         let (sink, props) = (ctl.sink.clone(), p.clone());
         move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-            sink.keyboard();
             window.refresh();
             let next = match event.keystroke.key.as_str() {
                 "up" => props.value + props.step,

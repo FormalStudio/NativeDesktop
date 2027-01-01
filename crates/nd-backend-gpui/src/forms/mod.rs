@@ -23,7 +23,7 @@ pub(crate) mod toggle;
 pub(crate) mod value;
 
 use std::any::{Any, TypeId};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -44,8 +44,6 @@ use crate::render::Build;
 /// A drawn control's state between frames.
 pub(crate) struct Drawn {
     pub focus: FocusHandle,
-    /// The pointer gave the focus, so no ring shows until a key arrives.
-    pub pointer: Rc<Cell<bool>>,
     pub state: Rc<dyn Any>,
 }
 
@@ -91,7 +89,7 @@ pub(crate) struct Sink {
     emit: Emit,
     wake: Wake,
     pub focus: FocusHandle,
-    pointer: Rc<Cell<bool>>,
+    keyboard: bool,
     node: NodeId,
     window: WindowId,
     /// The GPUI window that showed the control last.
@@ -113,28 +111,15 @@ impl Sink {
 
     /// The user focused the control: GPUI focus now, nd focus on the host's next pump.
     pub fn take_focus(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
-        if self.focus.is_focused(window) {
-            return;
+        if !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
         }
-        self.pointer.set(true);
-        window.focus(&self.focus, cx);
         self.platform_focus.borrow_mut().push((self.window, Some(self.node)));
         (self.wake)(cx);
     }
 
-    /// A key reached the control: its focus ring shows from now on.
-    pub fn keyboard(&self) {
-        self.pointer.set(false);
-    }
-
-    /// A press landed on the control: its focus ring hides until a key reaches it.
-    pub fn pressed(&self) {
-        self.pointer.set(true);
-    }
-
-    /// Whether the focus ring shows: focused, and not by the pointer.
     pub fn ring(&self, window: &gpui::Window) -> bool {
-        self.focus.is_focused(window) && !self.pointer.get()
+        self.focus.is_focused(window) && self.keyboard
     }
 }
 
@@ -167,7 +152,7 @@ impl Ctl {
             id: self.id,
             look: self.look,
             focused: focus.is_focused(window),
-            sink: Sink { focus, pointer: Rc::new(Cell::new(true)), ..self.sink.clone() },
+            sink: Sink { focus, ..self.sink.clone() },
             time: self.time,
             bounds: self.bounds.clone(),
             note: None,
@@ -176,7 +161,7 @@ impl Ctl {
 
     /// Whether the focus ring shows: focused, and not by the pointer.
     pub fn ring(&self) -> bool {
-        self.focused && !self.sink.pointer.get()
+        self.focused && self.sink.keyboard
     }
 }
 
@@ -208,29 +193,25 @@ impl Build<'_> {
         cx: &mut gpui::App,
         make: impl FnOnce() -> T,
     ) -> (Ctl, Rc<RefCell<T>>) {
-        let (focus, pointer, state) = {
+        let (focus, state) = {
             let mut drawn = self.backend.form_drawn.borrow_mut();
-            let found = drawn.get(&id).and_then(|d| {
-                Some((d.focus.clone(), d.pointer.clone(), d.state.clone().downcast::<RefCell<T>>().ok()?))
-            });
+            let found =
+                drawn.get(&id).and_then(|d| Some((d.focus.clone(), d.state.clone().downcast::<RefCell<T>>().ok()?)));
             match found {
                 Some(found) => found,
                 None => {
                     let focus = cx.focus_handle();
-                    let pointer = Rc::new(Cell::new(false));
                     let state = Rc::new(RefCell::new(make()));
                     if !self.ghost {
-                        drawn
-                            .insert(id, Drawn { focus: focus.clone(), pointer: pointer.clone(), state: state.clone() });
+                        drawn.insert(id, Drawn { focus: focus.clone(), state: state.clone() });
                     }
-                    (focus, pointer, state)
+                    (focus, state)
                 }
             }
         };
         let requested = self.backend.focus_requests.borrow().get(&self.window_id) == Some(&Some(id));
         if requested && enabled {
             self.backend.focus_requests.borrow_mut().remove(&self.window_id);
-            pointer.set(false);
             window.focus(&focus, cx);
         }
         if !enabled && focus.is_focused(window) {
@@ -240,7 +221,7 @@ impl Build<'_> {
             emit: self.backend.state.borrow().events.emitter(id),
             wake: self.wake.clone(),
             focus: focus.clone(),
-            pointer,
+            keyboard: self.keyboard,
             node: id,
             window: self.window_id,
             shown: window.window_handle(),
@@ -253,7 +234,7 @@ impl Build<'_> {
                 let look = FormLook::of(&theme);
                 let look = if enabled { look } else { look.disabled(&theme) };
                 let mut look = look.on_grid(Grid::of(window));
-                look.base.ring_settles &= !cx.reduce_motion();
+                look.base.ring_settles &= !cx.reduce_motion() && self.backend.platform_reduce_motion() != Some(true);
                 look
             },
             focused: focus.is_focused(window),

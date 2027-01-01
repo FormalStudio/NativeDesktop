@@ -817,6 +817,14 @@ impl App {
         self.with_dispatch(window, (), |tree, _| tree.set_modality(crate::dispatch::InputModality::Pointer));
     }
 
+    /// Drawn controls can hold platform focus even when they are outside the Tab order.
+    pub fn keyboard_navigation(&self, window: WindowId) -> bool {
+        self.windows
+            .get(&window)
+            .and_then(|w| w.tree.as_ref())
+            .is_some_and(|t| t.dispatch.modality() == crate::dispatch::InputModality::Keyboard)
+    }
+
     /// Whether the window's focused node shows its focus ring: the keyboard moved last.
     pub fn focus_visible(&self, window: WindowId) -> bool {
         self.windows.get(&window).and_then(|w| w.tree.as_ref()).is_some_and(|t| t.dispatch.focus_visible())
@@ -861,6 +869,7 @@ impl App {
         if !self.windows.contains_key(&id) {
             return;
         }
+        self.pointer_down(id);
         self.active_window = Some(id);
         let handler = self.windows.get(&id).and_then(|w| w.window.as_ref()).and_then(|w| w.activated.clone());
         if let Some(handler) = handler {

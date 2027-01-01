@@ -1540,6 +1540,7 @@ impl Inner {
         let mut frame_time = None;
         let mut laid_out = None;
         let mut focus = None;
+        let mut keyboard = false;
         let (committed, needs_more) = match self.app.try_borrow_mut() {
             Ok(mut app) => {
                 if app.window(id).is_some_and(|w| w.viewport_size() != size) {
@@ -1604,6 +1605,7 @@ impl Inner {
                 if app.window_ids().count() != self.windows.borrow().len() {
                     (self.wake())(cx);
                 }
+                keyboard = app.keyboard_navigation(id);
                 focus = window.is_a11y_active().then(|| {
                     let ours =
                         window.focused(cx).is_none() && !self.backend.menu_open(id) && !self.backend.picker_open(id);
@@ -1657,6 +1659,7 @@ impl Inner {
         let mut build = Build::new(&self.backend, &state.nodes, &state.theme, insets, self.wake(), &self.hooks, id);
         build.time = frame_time.unwrap_or_else(|| self.origin.elapsed().as_secs_f64());
         build.focus = focus;
+        build.keyboard = keyboard;
         *build.under_title.borrow_mut() = under_title;
         let header_row = self.backend.header_rows.borrow_mut().remove(&id).unwrap_or_default();
         let into_view = self.backend.wants_into_view(id);
@@ -1903,9 +1906,6 @@ impl Inner {
                 if event.button != gpui::MouseButton::Left {
                     return;
                 }
-                if let Ok(mut app) = inner.app.try_borrow_mut() {
-                    app.pointer_down(id);
-                }
                 inner.gesture_input(id, window, cx, |g, tree| {
                     g.pointer(id, nd_gesture::PointerPhase::Down, at, modifiers, tree)
                 });
@@ -1916,6 +1916,17 @@ impl Inner {
             .child(gpui::canvas(
                 |_, _, _| (),
                 move |_, (), window, _| {
+                    let press = up.clone();
+                    window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, _| {
+                        if phase == gpui::DispatchPhase::Capture
+                            && let Some(inner) = press.upgrade()
+                            && let Ok(mut app) = inner.app.try_borrow_mut()
+                            && app.keyboard_navigation(id)
+                        {
+                            app.pointer_down(id);
+                            window.refresh();
+                        }
+                    });
                     let trackpad = up.clone();
                     let roots = trackpad_roots.clone();
                     window.on_mouse_event(move |event: &gpui::TrackpadEvent, phase, window, cx| {

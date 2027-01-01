@@ -151,8 +151,53 @@ mod gate_m4 {
         assert!(!cx.focus_visible(window), "programmatic focus after launch shows no ring");
         press(&mut cx, window, "tab");
         assert!(cx.focus_visible(window));
+        cx.window_activated(window);
+        assert!(!cx.focus_visible(window));
+        press(&mut cx, window, "tab");
+        assert!(cx.focus_visible(window));
+        cx.focus(window, name);
+        assert!(!cx.focus_visible(window));
+        press(&mut cx, window, "escape");
+        assert!(!cx.focus_visible(window));
+        press(&mut cx, window, "tab");
+        assert!(cx.focus_visible(window));
         cx.pointer_down(window);
         assert!(!cx.focus_visible(window));
+    }
+
+    #[test]
+    fn losing_a_tab_stop_clears_the_ring_and_skips_disabled_buttons() {
+        struct Actions {
+            remove: bool,
+            disable: bool,
+        }
+        impl Render for Actions {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .when(!self.remove, |row| row.child(button("first", "First").focusable()))
+                    .child(button("next", "Next").disabled(self.disable).focusable())
+                    .child(button("last", "Last").focusable())
+            }
+        }
+        let mut cx = TestApp::new();
+        let handle = cx.open_window(WINDOW, |_, cx| cx.new(|_| Actions { remove: false, disable: false }));
+        let w = handle.id();
+        for remove in [true, false] {
+            press(&mut cx, w, "tab");
+            assert!(cx.focus_visible(w));
+            handle.root().update(&mut cx, |view, cx| {
+                if remove {
+                    view.remove = true;
+                } else {
+                    view.disable = true;
+                }
+                cx.notify();
+            });
+            cx.run_until_idle();
+            assert_eq!(cx.focused(w), None);
+            assert!(!cx.focus_visible(w));
+        }
+        assert_eq!(cx.focus_order(w), [node(&cx, "last")]);
     }
 
     // Gestures through the element API.

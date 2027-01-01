@@ -323,6 +323,16 @@ impl GestureRouter {
         scroller.set_extent(viewport, content);
     }
 
+    /// The scroll view that won the current gesture, even if the pointer has since left it.
+    pub fn scroll_target(&self) -> Option<NodeId> {
+        match self.session.as_ref()?.route.as_ref()? {
+            Route::Scroller(node) => Some(*node),
+            #[cfg(target_os = "linux")]
+            Route::External(node) => Some(*node),
+            _ => None,
+        }
+    }
+
     pub fn scroll_offset(&self, node: NodeId) -> Point {
         self.scrollers.get(&node).map_or(Point::default(), Scroller::offset)
     }

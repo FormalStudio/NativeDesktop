@@ -1159,6 +1159,14 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
             })
         });
         frames(&mut cx, &host, 4);
+        assert_eq!(color(), rest);
+        cx.update(|cx| {
+            host.update(cx, |app| {
+                let key = nd_ui::Keystroke::parse("down").unwrap();
+                app.synthesize(window, &nd_ui::semantics::SyntheticInput::Key(key)).unwrap();
+            })
+        });
+        frames(&mut cx, &host, 4);
         assert_eq!(color(), if source { rest } else { accent });
     }
 }

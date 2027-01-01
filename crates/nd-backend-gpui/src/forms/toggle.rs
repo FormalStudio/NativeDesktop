@@ -7,13 +7,13 @@ use nd_components::forms::*;
 use nd_core::NodeId;
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
-    self, App, ElementId, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    self, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled,
+    Window, div, px,
 };
 use nd_theme::color::with_alpha;
 
 use super::glyph::{Glyph, glyph};
-use super::{Ctl, FormLook, Sink, with_style};
+use super::{Ctl, FormLook, with_style};
 use crate::render::Build;
 
 /// A transparent ring around `inner` that shows the focus colour while the ring is on. Under
@@ -76,18 +76,8 @@ fn toggles(element: gpui::Stateful<gpui::Div>, ctl: &Ctl, next: bool) -> gpui::S
     })
 }
 
-/// Focusable, with the focus ring turning on at the first key. GPUI focuses the control on the
-/// press itself, before any click, so the press is what hides the ring.
 pub(crate) fn pressable(element: gpui::Stateful<gpui::Div>, ctl: &Ctl) -> gpui::Stateful<gpui::Div> {
-    let (key, press): (Sink, Sink) = (ctl.sink.clone(), ctl.sink.clone());
-    element
-        .track_focus(ctl.focus())
-        .cursor(ctl.look.cursor)
-        .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| press.pressed())
-        .on_key_down(move |_: &KeyDownEvent, window: &mut Window, _: &mut App| {
-            key.keyboard();
-            window.refresh();
-        })
+    element.track_focus(ctl.focus()).cursor(ctl.look.cursor)
 }
 
 pub(crate) fn checkbox(

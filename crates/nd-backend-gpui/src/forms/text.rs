@@ -1609,7 +1609,7 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
                 .border_color(look.field_stroke.unwrap_or(look.border))
                 .child(bottom)
         }
-        None => field::entry(&look, chrome, ctl.focused),
+        None => field::entry(&look, chrome, ctl.ring()),
     };
     chrome = if f.multiline {
         chrome.flex_col().py(look.padding_y).overflow_hidden()
