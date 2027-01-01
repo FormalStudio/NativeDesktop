@@ -781,11 +781,12 @@ mod tests {
                     theme: nd_theme::ThemeRegistry::default().resolve(&Default::default()),
                 };
                 let mut shelf = ShelfWidget.create(&cx);
-                shelf.view().setFrame(NSRect::new(NSPoint::new(0., 0.), NSSize::new(300., 120.)));
+                let (width, height) = (300., 120.);
+                shelf.view().setFrame(NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, height)));
                 for i in 0..4 {
                     let slide = NdMediaView::new(mtm);
                     shelf.container().unwrap().addSubview(&slide);
-                    slide.setFrame(NSRect::new(NSPoint::new(f64::from(i) * 300., 0.), NSSize::new(300., 120.)));
+                    slide.setFrame(NSRect::new(NSPoint::new(f64::from(i) * width, 0.), NSSize::new(width, height)));
                 }
                 shelf.committed();
                 handle.scroll(ShelfScroll::Offset(from as f32 * 300.));
