@@ -1560,6 +1560,7 @@ impl<K: RowKey> IntoElement for List<K> {
         // press reach it, and the bindings of the contexts around it match while it holds it.
         if self.selection != Selection::None {
             el = el.focusable();
+            el.dispatch_props().set_key_input(nd_ui::dispatch::KeyInput::List);
         }
         if !self.accepts.is_empty() {
             el = el.accepts_drops(self.accepts);

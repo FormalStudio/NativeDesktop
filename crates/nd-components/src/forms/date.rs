@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use nd_ui::dispatch::KeyInput;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{Response, SemanticAction, Semantics, WidgetSemantics};
 use nd_ui::{Key, Role, StyleRefinement};
@@ -160,7 +161,9 @@ pub fn date_picker(id: impl Into<SharedString>, value: CivilDateTime) -> DatePic
         tooltip: None,
         style: StyleRefinement::default(),
     };
-    DatePicker(NativeElement::described::<DatePickerKind>(Key::Id(id.into()), props))
+    let mut field = NativeElement::described::<DatePickerKind>(Key::Id(id.into()), props);
+    field.dispatch_props().set_key_input(KeyInput::Text);
+    DatePicker(field)
 }
 
 impl DatePicker {
@@ -171,6 +174,8 @@ impl DatePicker {
 
     pub fn presentation(mut self, presentation: DatePickerStyle) -> Self {
         self.0.props_mut().presentation = presentation;
+        let input = if presentation == DatePickerStyle::Graphical { KeyInput::Control } else { KeyInput::Text };
+        self.0.dispatch_props().set_key_input(input);
         self
     }
 

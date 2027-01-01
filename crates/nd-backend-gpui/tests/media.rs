@@ -2002,7 +2002,11 @@ mod r3 {
         }
     }
     fn reduced(rig: &mut Rig) {
-        let mut theme = ThemeRegistry::new(Preset::Adwaita);
+        reduced_theme(rig, Preset::Adwaita);
+    }
+
+    fn reduced_theme(rig: &mut Rig, preset: Preset) {
+        let mut theme = ThemeRegistry::new(preset);
         let mut os = OsTheme { scheme: Some(Scheme::Light), ..theme.os().clone() };
         os.metrics.reduce_motion = Some(true);
         theme.set_os(os);
@@ -2017,7 +2021,13 @@ mod r3 {
 
     #[cfg(target_os = "linux")]
     pub fn release_starts_settling_at_the_lift() {
-        for (share, expected) in [(0.36, 0), (0.54, 1), (0.82, 1)] {
+        for (share, phase, pause, expected) in [
+            (0.36, TouchPhase::Ended, false, 1),
+            (0.36, TouchPhase::Ended, true, 0),
+            (0.36, TouchPhase::Cancelled, false, 0),
+            (0.54, TouchPhase::Ended, false, 1),
+            (0.82, TouchPhase::Ended, false, 1),
+        ] {
             let (mut rig, handle) = bleeding(4, 1, false);
             rig.host.backend().set_theme(ThemeRegistry::new(Preset::Adwaita));
             rig.settle();
@@ -2036,12 +2046,93 @@ mod r3 {
             }
             let at = handle.offset();
             assert!((at - 552. * share).abs() < 1., "{at} during swipe {share}");
-            rig.dispatch(scroll(TouchPhase::Ended, 0.));
+            if pause {
+                rig.frames(4);
+            }
+            rig.dispatch(scroll(phase, 0.));
             let x = handle.offset();
             assert!(if expected == 0 { x < at } else { x > at }, "stalled at {x} on release from {at}");
             rig.settle_until("the nearest page", |_| handle.offset() == expected as f32 * 552.);
             assert_eq!(handle.current_page(), expected);
         }
+    }
+
+    fn check_rings(rig: &mut Rig, ids: &[&str]) {
+        let w = rig.window;
+        let stops = rig.host.read(|app| app.focus_order(w));
+        assert_eq!(stops, ids.iter().map(|id| rig.id(id)).collect::<Vec<_>>());
+        for &id in ids {
+            rig.keys(&["tab"]);
+            assert!(rig.node(id).focused, "Tab missed {id}");
+            assert!(rig.host.read(|app| app.focus_visible(w)), "Tab has no focus marker on {id}");
+            let keyed = shot(rig);
+            rig.cx.update(|cx| rig.host.update(cx, |app| app.pointer_down(w)));
+            rig.settle();
+            assert!(rig.node(id).focused, "focus lost on {id}");
+            assert!(!rig.host.read(|app| app.focus_visible(w)), "pointer left a marker on {id}");
+            let quiet = shot(rig);
+            if let Some(dir) = std::env::var_os("ND_SHOTS") {
+                keyed.save(std::path::Path::new(&dir).join(format!("{id}-tab.png"))).unwrap();
+                quiet.save(std::path::Path::new(&dir).join(format!("{id}-quiet.png"))).unwrap();
+            }
+            let b = rig.node(id).bounds.unwrap();
+            let scale = quiet.width() as f32 / 600.;
+            let changed = keyed
+                .enumerate_pixels()
+                .filter(|(x, y, px)| {
+                    let (u, v) = (*x as f32 / scale - b.origin.x, *y as f32 / scale - b.origin.y);
+                    u >= -5.
+                        && u <= b.size.width + 5.
+                        && v >= -5.
+                        && v <= b.size.height + 5.
+                        && quiet.get_pixel(*x, *y) != *px
+                })
+                .count();
+            assert!(changed > 10, "no visible keyboard ring on {id}");
+            rig.cx.update(|cx| rig.host.update(cx, |app| app.window_activated(w)));
+            rig.settle();
+            assert!(!rig.host.read(|app| app.focus_visible(w)));
+        }
+    }
+
+    pub fn tab_marks_ranges_choices_and_pickers() {
+        if crate::common::no_captures() {
+            return;
+        }
+        for preset in [Preset::Adwaita, Preset::Fluent] {
+            let (mut rig, _, _) = page(600., |_, _| {
+                v_flex()
+                    .p(px(12.))
+                    .gap(px(8.))
+                    .items_start()
+                    .child(nd_components::slider("slider", 0.5).w(px(180.)).focusable())
+                    .child(seek_bar("seek", PlaybackClock::paused(secs(10.))).duration(Some(secs(20.))).focusable())
+                    .child(nd_components::radio_group("radio", ["Yes", "No"]).focusable())
+                    .child(nd_components::segmented("seg", ["Day", "Week"]).focusable())
+                    .child(nd_components::stepper("step", 1.).focusable())
+                    .child(nd_components::color_well("tint", rgb(0x3584e4).into()).focusable())
+                    .into_any_element()
+            });
+            reduced_theme(&mut rig, preset);
+            check_rings(&mut rig, &["slider", "seek", "radio", "seg", "step", "tint"]);
+        }
+    }
+
+    pub fn tab_marks_adwaita_editors() {
+        if crate::common::no_captures() {
+            return;
+        }
+        let (mut rig, _, _) = page(600., |_, _| {
+            v_flex()
+                .p(px(12.))
+                .gap(px(12.))
+                .child(text_area("notes").h(px(64.)))
+                .child(nd_components::combo_box("combo", ["one", "two"]))
+                .child(nd_components::date_picker("date", nd_components::CivilDateTime::date(2026, 10, 13)).focusable())
+                .into_any_element()
+        });
+        reduced(&mut rig);
+        check_rings(&mut rig, &["notes", "combo", "date"]);
     }
 
     pub fn tab_marks_each_control_and_a_quiet_focus_preserves_accessibility() {
@@ -2065,40 +2156,7 @@ mod r3 {
         reduced(&mut rig);
         let w = rig.window;
         let ids = ["button", "check", "select", "toggle", "link", "text"];
-        let stops = rig.host.read(|app| app.focus_order(w));
-        assert_eq!(stops, ids.map(|id| rig.id(id)));
-        for id in ids {
-            rig.keys(&["tab"]);
-            assert!(rig.node(id).focused, "Tab missed {id}");
-            assert!(rig.host.read(|app| app.focus_visible(w)), "Tab has no focus marker on {id}");
-            let keyed = shot(&mut rig);
-            rig.cx.update(|cx| rig.host.update(cx, |app| assert!(app.focus_id(w, id))));
-            rig.settle();
-            assert!(rig.node(id).focused, "focus lost on {id}");
-            assert!(!rig.host.read(|app| app.focus_visible(w)), "focus_id left a marker on {id}");
-            let quiet = shot(&mut rig);
-            if let Some(dir) = std::env::var_os("ND_SHOTS") {
-                keyed.save(std::path::Path::new(&dir).join(format!("{id}-tab.png"))).unwrap();
-                quiet.save(std::path::Path::new(&dir).join(format!("{id}-quiet.png"))).unwrap();
-            }
-            let b = rig.node(id).bounds.unwrap();
-            let scale = quiet.width() as f32 / 600.;
-            let changed = keyed
-                .enumerate_pixels()
-                .filter(|(x, y, px)| {
-                    let (u, v) = (*x as f32 / scale - b.origin.x, *y as f32 / scale - b.origin.y);
-                    u >= -5.
-                        && u <= b.size.width + 5.
-                        && v >= -5.
-                        && v <= b.size.height + 5.
-                        && quiet.get_pixel(*x, *y) != *px
-                })
-                .count();
-            assert!(changed > 10, "no visible keyboard ring on {id}");
-            rig.cx.update(|cx| rig.host.update(cx, |app| app.window_activated(w)));
-            rig.settle();
-            assert!(!rig.host.read(|app| app.focus_visible(w)));
-        }
+        check_rings(&mut rig, &ids);
         rig.keys(&["tab"]);
         let active = shot(&mut rig);
         rig.cx.update(|cx| rig.host.update(cx, |app| app.window_activated(w)));
@@ -2320,20 +2378,147 @@ mod r3 {
         assert_eq!(rig.at("s-2", 0.5, 0.5).x, centre);
     }
 
+    fn notch(rig: &mut Rig, x: f32, y: f32, shift: bool) {
+        let lines = if cfg!(target_os = "linux") || cfg!(windows) { 3. } else { 1. };
+        rig.dispatch(PlatformInput::Scroll(ScrollEvent {
+            position: gpoint(gpx(230.), gpx(60.)),
+            delta: ScrollDelta::Lines(gpoint(x * lines, y * lines)),
+            source: ScrollSource::Pointer,
+            touch_phase: TouchPhase::Moved,
+            modifiers: Modifiers { shift, ..Modifiers::default() },
+        }));
+    }
+
     pub fn a_sideways_wheel_pages_but_a_vertical_wheel_does_not() {
         let (mut rig, handle) = bleeding(4, 1, false);
         for (dx, dy, page) in [(0., -1., 0), (-1., 0., 1), (1., 0., 0)] {
-            rig.dispatch(PlatformInput::Scroll(ScrollEvent {
-                position: gpoint(gpx(230.), gpx(60.)),
-                delta: ScrollDelta::Lines(gpoint(dx, dy)),
-                source: ScrollSource::Pointer,
-                touch_phase: TouchPhase::Moved,
-                modifiers: Modifiers::default(),
-            }));
+            notch(&mut rig, dx, dy, false);
             assert_eq!(handle.destination_page(), page);
             rest(&mut rig);
             assert_eq!(handle.current_page(), page);
         }
+    }
+
+    pub fn fractional_wheel_notches_add_up() {
+        let (mut rig, handle) = bleeding(6, 1, false);
+        for n in 1..=16 {
+            notch(&mut rig, -0.125, 0., false);
+            assert_eq!(handle.destination_page(), n / 8, "fraction {n}");
+        }
+        notch(&mut rig, -2., 0., false);
+        assert_eq!(handle.destination_page(), 4);
+        notch(&mut rig, 1., 0., false);
+        rest(&mut rig);
+        assert_eq!(handle.current_page(), 3);
+    }
+
+    pub fn shift_wheel_turns_one_page() {
+        let (mut rig, handle) = bleeding(4, 1, false);
+        reduced(&mut rig);
+        notch(&mut rig, -1., 0., true);
+        assert_eq!(handle.current_page(), 1);
+        notch(&mut rig, 0., 1., true);
+        assert_eq!(handle.current_page(), 0);
+    }
+
+    pub fn shift_wheel_counts_notches_on_a_snapping_shelf() {
+        let (mut rig, handle, _) = page(600., |h, _| {
+            shelf("s", h)
+                .h(px(120.))
+                .children((0..12).map(|_| div().w(px(150.)).h_full().flex_none()))
+                .into_any_element()
+        });
+        reduced(&mut rig);
+        notch(&mut rig, -0.5, 0., true);
+        assert_eq!(handle.offset(), 0.);
+        notch(&mut rig, -0.5, 0., true);
+        assert_eq!(handle.offset(), 450.);
+    }
+
+    pub fn outlined_arrow_takes_space_and_return() {
+        for key in ["enter", "space"] {
+            let (mut rig, handle, hits) = page(600., |h, hits| {
+                let click = count(hits);
+                v_flex()
+                    .child(nd_components::carousel("c", h).height(120.).children((0..3).map(|_| div().size_full())))
+                    .child(
+                        button("save", "Save")
+                            .variant(nd_ui::ButtonVariant::Primary)
+                            .on_click(move |_: &ClickEvent, _, _| click()),
+                    )
+                    .into_any_element()
+            });
+            reduced(&mut rig);
+            rig.keys(&["tab"]);
+            for page in [1, 2, 1] {
+                assert!(rig.node("c").focused);
+                assert!(rig.host.read(|app| app.focus_visible(rig.window)));
+                rig.keys(&[key]);
+                assert_eq!(hits.get(), 0, "{key} ran the default button");
+                assert_eq!(handle.current_page(), page, "{key}");
+            }
+        }
+    }
+
+    pub fn editing_a_clicked_field_never_starts_keyboard_navigation() {
+        let (mut rig, _, _) = page(600., |_, _| {
+            v_flex()
+                .child(nd_components::text_field("search").search())
+                .child(text_area("notes").h(px(60.)))
+                .child(nd_components::stepper("number", 3.).with_field(0).w(px(200.)))
+                .child(nd_components::date_picker("date", nd_components::CivilDateTime::date(2026, 10, 13)))
+                .child(nd_components::combo_box("combo", ["one", "two"]))
+                .into_any_element()
+        });
+        for id in ["search", "notes", "number", "date", "combo"] {
+            rig.click_point(rig.at(id, 0.1, 0.5));
+            assert!(rig.node(id).focused, "{id} at {:?}", rig.node(id).bounds);
+            for key in ["f", "o", "o", "space", "b", "left", "right", "home", "end", "shift-left", "enter"] {
+                rig.keys(&[key]);
+                assert!(!rig.host.read(|app| app.keyboard_navigation(rig.window)), "{id}: {key}");
+            }
+        }
+        rig.keys(&["escape", "tab"]);
+        assert!(rig.host.read(|app| app.focus_visible(rig.window)));
+    }
+
+    pub fn resizing_during_a_drag_preserves_the_offset() {
+        let (mut rig, handle) = bleeding(4, 1, false);
+        rig.pointer(PointerPhase::Down, Point { x: 470., y: 60. });
+        let drag = |rig: &mut Rig, x| {
+            rig.dispatch(PlatformInput::MouseMove(nd_gpui::gpui::MouseMoveEvent {
+                position: gpoint(gpx(x), gpx(60.)),
+                pressed_button: Some(nd_gpui::gpui::MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }));
+        };
+        drag(&mut rig, 350.);
+        assert_eq!(handle.offset(), 120.);
+        let win = rig.host.window_handle(rig.window).unwrap();
+        rig.cx
+            .update_window(win, |_, window, cx| {
+                window.resize(nd_gpui::gpui::size(gpx(520.), gpx(300.)));
+                window.bounds_changed(cx);
+            })
+            .unwrap();
+        rig.settle();
+        assert_eq!(handle.offset(), 120.);
+        drag(&mut rig, 340.);
+        assert_eq!(handle.offset(), 130.);
+        drag(&mut rig, -40.);
+        rig.pointer(PointerPhase::Up, Point { x: -40., y: 60. });
+        rest(&mut rig);
+        assert!(handle.offset() > 0.);
+        assert_eq!(handle.offset() % 472., 0.);
+    }
+
+    pub fn a_single_picture_has_no_page_controls() {
+        let (mut rig, handle) = bleeding(1, 1, false);
+        assert!(rig.host.read(|app| app.focus_order(rig.window)).is_empty());
+        assert!(!rig.host.read(|app| app.node_with_id(rig.window, "c-page-0").is_some()));
+        assert!(!handle.can_page_back() && !handle.can_page_forward());
+        notch(&mut rig, -1., 0., false);
+        assert_eq!(handle.offset(), 0.);
     }
 
     pub fn keyboard_focus_marks_the_arrow_without_framing_the_track() {
@@ -2479,6 +2664,18 @@ fn main() {
         ("r3::modified_keys_leave_the_carousel_alone", r3::modified_keys_leave_the_carousel_alone),
         ("r3::visible_neighbours_take_clicks_and_drags", r3::visible_neighbours_take_clicks_and_drags),
         ("r3::first_and_last_pictures_align_with_the_dots", r3::first_and_last_pictures_align_with_the_dots),
+        ("r3::tab_marks_ranges_choices_and_pickers", r3::tab_marks_ranges_choices_and_pickers),
+        ("r3::tab_marks_adwaita_editors", r3::tab_marks_adwaita_editors),
+        ("r3::a_single_picture_has_no_page_controls", r3::a_single_picture_has_no_page_controls),
+        ("r3::resizing_during_a_drag_preserves_the_offset", r3::resizing_during_a_drag_preserves_the_offset),
+        (
+            "r3::editing_a_clicked_field_never_starts_keyboard_navigation",
+            r3::editing_a_clicked_field_never_starts_keyboard_navigation,
+        ),
+        ("r3::outlined_arrow_takes_space_and_return", r3::outlined_arrow_takes_space_and_return),
+        ("r3::shift_wheel_counts_notches_on_a_snapping_shelf", r3::shift_wheel_counts_notches_on_a_snapping_shelf),
+        ("r3::shift_wheel_turns_one_page", r3::shift_wheel_turns_one_page),
+        ("r3::fractional_wheel_notches_add_up", r3::fractional_wheel_notches_add_up),
         (
             "r3::a_sideways_wheel_pages_but_a_vertical_wheel_does_not",
             r3::a_sideways_wheel_pages_but_a_vertical_wheel_does_not,

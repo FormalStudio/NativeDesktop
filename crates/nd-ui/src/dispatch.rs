@@ -84,7 +84,7 @@ impl Default for Focusable {
     }
 }
 
-/// Only keyboard navigation shows focus. Moving focus from code starts a new interaction.
+/// Programmatic focus changes inherit the input that initiated them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InputModality {
     #[default]
@@ -107,7 +107,16 @@ pub struct FocusScope {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DismissRequested;
 
-/// Per-node roles in the Return, Tab and Escape defaults.
+/// How a focused control interprets character and cursor keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyInput {
+    #[default]
+    Control,
+    Text,
+    List,
+}
+
+/// Per-node roles in keyboard dispatch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyRoles {
     /// Activated by Return when no listener handled it (the window's or the scope's default button).
@@ -117,9 +126,14 @@ pub struct KeyRoles {
     /// Keeps Tab and Shift-Tab for itself while focused (an editor that indents with them);
     /// Control-Tab and Control-Shift-Tab move focus on instead.
     pub takes_tab: bool,
+    pub input: KeyInput,
 }
 
 impl crate::element::DispatchProps {
+    pub fn set_key_input(&mut self, input: KeyInput) {
+        self.roles.input = input;
+    }
+
     /// Keeps Tab and Shift-Tab while the element is focused ([`KeyRoles::takes_tab`]).
     pub fn take_tab(&mut self) {
         self.roles.takes_tab = true;
@@ -160,6 +174,8 @@ pub struct DispatchTree<C> {
     root: Option<NodeId>,
     keymap: Keymap,
     focused: Option<NodeId>,
+    /// A disabled control still marks where traversal resumes, without receiving focus or keys.
+    tab_anchor: Option<(NodeId, Focusable)>,
     /// Where dispatch starts while nothing is focused; the root when unset. The retained tree
     /// points it at the root view's node, as GPUI dispatches from the root view's element.
     default_target: Option<NodeId>,
@@ -187,6 +203,7 @@ impl<C: 'static> DispatchTree<C> {
             root: None,
             keymap,
             focused: None,
+            tab_anchor: None,
             default_target: None,
             focus_change: None,
             pending: Vec::new(),
@@ -263,6 +280,9 @@ impl<C: 'static> DispatchTree<C> {
                 stack.extend(removed.children);
             }
             removed_nodes.push(n);
+            if self.tab_anchor.is_some_and(|(id, _)| id == n) {
+                self.tab_anchor = None;
+            }
             if self.focused == Some(n) {
                 self.set_focus(None);
             }
@@ -293,7 +313,7 @@ impl<C: 'static> DispatchTree<C> {
                 if scope.trap && !self.focused.is_some_and(|f| self.is_within(f, node)) {
                     // The scope's children may not be bound yet in this render; the tree calls
                     // `settle_scopes` after the pass to finish the move.
-                    if let Some(first) = self.focus_order_in(Some(node)).first().copied() {
+                    if let Some(first) = self.focus_order().first().copied() {
                         self.set_focus(Some(first));
                     }
                 }
@@ -304,11 +324,11 @@ impl<C: 'static> DispatchTree<C> {
 
     /// After a render pass: a trapping scope that mounted before its content gets its focus now.
     pub fn settle_scopes(&mut self) {
-        let Some(top) = self.scopes.iter().rev().find(|s| s.scope.trap).map(|s| s.node) else { return };
-        if self.focused.is_some_and(|f| self.is_within(f, top)) {
+        let Some(top) = self.trap() else { return };
+        if self.focused.or(self.tab_anchor.map(|(id, _)| id)).is_some_and(|f| self.is_within(f, top)) {
             return;
         }
-        if let Some(first) = self.focus_order_in(Some(top)).first().copied() {
+        if let Some(first) = self.focus_order().first().copied() {
             self.set_focus(Some(first));
         }
     }
@@ -329,8 +349,7 @@ impl<C: 'static> DispatchTree<C> {
         match target {
             Some(r) => self.set_focus(Some(r)),
             None => {
-                let fallback = self.scopes.iter().rev().find(|s| s.scope.trap).map(|s| s.node);
-                let first = fallback.and_then(|f| self.focus_order_in(Some(f)).first().copied());
+                let first = self.trap().and_then(|_| self.focus_order().first().copied());
                 self.set_focus(first);
             }
         }
@@ -343,6 +362,9 @@ impl<C: 'static> DispatchTree<C> {
     /// Records the input that last moved things. Keys show focus rings, pointers hide them.
     pub fn set_modality(&mut self, modality: InputModality) {
         self.modality = modality;
+        if modality == InputModality::Pointer {
+            self.tab_anchor = None;
+        }
     }
 
     pub fn modality(&self) -> InputModality {
@@ -394,9 +416,10 @@ impl<C: 'static> DispatchTree<C> {
     }
 
     pub fn set_focusable(&mut self, node: NodeId, focusable: Option<Focusable>) {
-        self.node_mut(node).focusable = focusable;
+        let previous = std::mem::replace(&mut self.node_mut(node).focusable, focusable);
         if focusable.is_none() && self.focused == Some(node) {
             self.set_focus(None);
+            self.tab_anchor = previous.filter(|f| f.tab_stop).map(|f| (node, f));
         }
     }
 
@@ -445,6 +468,7 @@ impl<C: 'static> DispatchTree<C> {
             return false;
         }
         if self.focused != node {
+            self.tab_anchor = None;
             self.focused = node;
             self.pending.clear();
         }
@@ -460,15 +484,16 @@ impl<C: 'static> DispatchTree<C> {
     /// Tab stops in traversal order: by `tab_index`, then tree order. Inside a trapping focus
     /// scope (a modal overlay), only the scope's own.
     pub fn focus_order(&self) -> Vec<NodeId> {
-        self.focus_order_in(self.trap())
+        self.traversal(None)
     }
 
-    fn focus_order_in(&self, within: Option<NodeId>) -> Vec<NodeId> {
+    fn traversal(&self, anchor: Option<(NodeId, Focusable)>) -> Vec<NodeId> {
         let mut order = Vec::new();
-        let mut stack: Vec<NodeId> = within.or(self.root).into_iter().collect();
+        let mut stack: Vec<NodeId> = self.trap().or(self.root).into_iter().collect();
         while let Some(n) = stack.pop() {
             let Some(node) = self.nodes.get(&n) else { continue };
-            if let Some(f) = node.focusable
+            let stop = node.focusable.or_else(|| anchor.filter(|(id, _)| *id == n).map(|(_, f)| f));
+            if let Some(f) = stop
                 && f.tab_stop
             {
                 order.push((f.tab_index, order.len(), n));
@@ -488,12 +513,13 @@ impl<C: 'static> DispatchTree<C> {
     }
 
     fn step_focus(&mut self, step: isize) {
-        let order = self.focus_order();
-        if order.is_empty() {
+        let order = self.traversal(self.tab_anchor);
+        if order.is_empty() || (order.len() == 1 && !self.is_focusable(order[0])) {
             return;
         }
         let len = order.len() as isize;
-        let next = match self.focused.and_then(|f| order.iter().position(|n| *n == f)) {
+        let current = self.focused.or(self.tab_anchor.map(|(id, _)| id));
+        let next = match current.and_then(|f| order.iter().position(|n| *n == f)) {
             Some(i) => (i as isize + step).rem_euclid(len),
             None if step > 0 => 0,
             None => len - 1,
@@ -503,7 +529,7 @@ impl<C: 'static> DispatchTree<C> {
     }
 
     fn set_focus(&mut self, node: Option<NodeId>) {
-        self.modality = InputModality::Pointer;
+        self.tab_anchor = None;
         if self.focused != node {
             self.focused = node;
             self.focus_change = Some(node);
@@ -563,9 +589,17 @@ impl<C: 'static> DispatchTree<C> {
     /// Matches `keystroke` against the keymap in the focused node's contexts and dispatches
     /// the bound action. Runs before the platform's own key handling.
     pub fn dispatch_key(&mut self, keystroke: &Keystroke, cx: &mut C) -> KeyDispatch {
-        if !keystroke.modifiers.modified()
-            && matches!(keystroke.key.as_str(), "left" | "right" | "up" | "down" | "home" | "end" | "space" | "enter")
-        {
+        let roles = self.focused.and_then(|f| self.nodes.get(&f)).map(|n| n.roles).unwrap_or_default();
+        let key = keystroke.key.as_str();
+        let m = &keystroke.modifiers;
+        let navigation = match key {
+            "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown" => {
+                !m.modified() || roles.input == KeyInput::List && !m.alt && !m.platform
+            }
+            "space" | "enter" | "kp_enter" => !m.modified(),
+            _ => roles.input == KeyInput::List && !m.alt && !m.control && !m.platform && key.chars().count() == 1,
+        };
+        if roles.input != KeyInput::Text && navigation {
             self.modality = InputModality::Keyboard;
         }
         let contexts = self.context_stack();
@@ -579,8 +613,7 @@ impl<C: 'static> DispatchTree<C> {
         }
         // A node that keeps Tab gets Tab and Shift-Tab itself, and Control-Tab moves focus on
         // instead, as it does out of a macOS text view.
-        if self.focused.and_then(|f| self.nodes.get(&f)).is_some_and(|n| n.roles.takes_tab) {
-            let m = &keystroke.modifiers;
+        if roles.takes_tab {
             if keystroke.key == "tab" && m.control && !m.alt && !m.platform {
                 if m.shift {
                     self.focus_previous()

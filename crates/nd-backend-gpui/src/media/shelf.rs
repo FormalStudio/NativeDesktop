@@ -23,6 +23,21 @@ const GLIDE: Duration = Duration::from_millis(300);
 const ARROW: f32 = 32.;
 const ARROW_INSET: f32 = 8.;
 
+fn lines_per_notch() -> f64 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWHEELSCROLLCHARS, SystemParametersInfoW};
+        // GPUI scales both horizontal and Shift+vertical deltas by this setting.
+        let mut chars = 0u32;
+        let out = std::ptr::from_mut(&mut chars).cast();
+        if unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLCHARS, 0, Some(out), Default::default()) }.is_ok() {
+            return f64::from(chars.max(1));
+        }
+    }
+    // GPUI's Linux SCROLL_LINES applies to both AxisDiscrete and AxisValue120.
+    if cfg!(target_os = "linux") || cfg!(windows) { 3. } else { 1. }
+}
+
 struct Glide {
     from: f32,
     to: f32,
@@ -36,11 +51,24 @@ pub(crate) struct ShelfState {
     flags: Option<(bool, bool)>,
     glide: Option<Glide>,
     wheeled: Option<Instant>,
+    wheel_remainder: f64,
     advance: Option<gpui::Task<()>>,
     geometry: Option<(f32, f32, usize)>,
 }
 
 impl ShelfState {
+    fn wheel_pages(&mut self, lines: f32) -> i32 {
+        self.wheel_remainder -= f64::from(lines) / lines_per_notch();
+        // AxisValue120 fractions arrive rounded to f32.
+        let nearest = self.wheel_remainder.round();
+        if (self.wheel_remainder - nearest).abs() < 1e-6 {
+            self.wheel_remainder = nearest;
+        }
+        let pages = self.wheel_remainder as i32;
+        self.wheel_remainder -= f64::from(pages);
+        pages
+    }
+
     fn schedule(&mut self, props: &ShelfProps, paused: bool, window: &mut Window, cx: &mut App) {
         let delay = props.pages.and_then(|pages| {
             pages.interval.filter(|_| {
@@ -133,7 +161,7 @@ pub(super) fn shelf(
         s.geometry = None;
         window.request_animation_frame();
     } else {
-        if p.pages.is_some() && changed && p.handle.pending().is_none() {
+        if p.pages.is_some() && changed && !p.handle.dragging() && p.handle.pending().is_none() {
             let request = ShelfScroll::Item(p.handle.destination_page());
             offset = scroll_target(request, offset, width, max, &cards, inset);
             s.scroll.set_offset(point(px(-offset), px(0.)));
@@ -145,7 +173,11 @@ pub(super) fn shelf(
                 _ => p.handle.current_page(),
             };
             let request = p.request(request, from);
-            let to = scroll_target(request, offset, width, max, &cards, inset);
+            let base = match (&s.glide, request) {
+                (Some(g), ShelfScroll::Page(_)) => g.to,
+                _ => offset,
+            };
+            let to = scroll_target(request, base, width, max, &cards, inset);
             s.advance = None;
             if p.pages.is_some() && matches!(request, ShelfScroll::Offset(_)) {
                 s.glide = None;
@@ -163,7 +195,17 @@ pub(super) fn shelf(
         let released = s.wheeled.is_some_and(|t| now.saturating_duration_since(t) >= SETTLE);
         if p.snap && s.glide.is_none() && released {
             s.wheeled = None;
-            let to = snap_offset(offset, &cards, inset, max, 0);
+            #[cfg(target_os = "linux")]
+            let velocity = b.backend.gestures.take_scroll_velocity(b.window_id, id);
+            #[cfg(not(target_os = "linux"))]
+            let velocity = 0.;
+            let to = match p.pages {
+                Some(pages) => {
+                    let page = pages.release(offset, velocity, width, max);
+                    scroll_target(ShelfScroll::Item(page), offset, width, max, &cards, inset)
+                }
+                None => snap_offset(offset, &cards, inset, max, 0),
+            };
             if (to - offset).abs() > 0.5 {
                 s.glide = Some(Glide { from: offset, to, start: now });
             }
@@ -212,6 +254,7 @@ pub(super) fn shelf(
         ShelfArrows::Never => false,
     };
     let (back, forward) = s.flags.unwrap_or_default();
+    let arrow_direction = if forward { 1 } else { -1 };
     let scroll = s.scroll.clone();
     drop(s);
 
@@ -226,11 +269,13 @@ pub(super) fn shelf(
     if paged {
         let handle = p.handle.clone();
         let sink = ctl.sink.clone();
+        let focus = ctl.focus().clone();
         scroller = scroller.track_focus(ctl.focus()).on_key_down(move |event: &KeyDownEvent, window, cx| {
             if event.keystroke.modifiers.modified() {
                 return;
             }
             match event.keystroke.key.as_str() {
+                "space" | "enter" | "kp_enter" if focus.is_focused(window) => handle.page(arrow_direction),
                 "left" => handle.page(-1),
                 "right" => handle.page(1),
                 "home" => handle.scroll_to_item(0),
@@ -259,18 +304,26 @@ pub(super) fn shelf(
         let state = state.clone();
         move |event: &ScrollEvent, window: &mut Window, cx: &mut App| {
             if let gpui::ScrollDelta::Lines(lines) = event.delta
-                && lines.x.abs() > lines.y.abs()
-                && !event.modifiers.modified()
+                && (lines.x.abs() > lines.y.abs() || event.modifiers.shift && lines.y != 0.)
+                && !(gpui::Modifiers { shift: false, ..event.modifiers }).modified()
             {
+                let x = if event.modifiers.shift { lines.x + lines.y } else { lines.x };
                 if snap {
-                    handle.page(if lines.x < 0. { 1 } else { -1 });
-                    window.refresh();
+                    let pages = state.borrow_mut().wheel_pages(x);
+                    if pages != 0 {
+                        let queued = match handle.pending() {
+                            Some((_, ShelfScroll::Page(n))) => n,
+                            _ => 0,
+                        };
+                        handle.scroll(ShelfScroll::Page(queued.saturating_add(pages)));
+                        window.refresh();
+                    }
                     cx.stop_propagation();
                     return;
                 }
                 #[cfg(target_os = "linux")]
                 if !routed {
-                    state.borrow_mut().scroll_by(-lines.x * window.line_height().as_f32());
+                    state.borrow_mut().scroll_by(-x * window.line_height().as_f32());
                     window.refresh();
                     cx.stop_propagation();
                 }
@@ -317,7 +370,7 @@ pub(super) fn shelf(
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .children(
-                    (ctl.ring() && (direction > 0) == forward)
+                    (ctl.ring() && direction == arrow_direction)
                         .then(|| crate::forms::toggle::focus_visual(ctl.look, px(ARROW / 2.))),
                 )
                 .child(glyph(g, px(16.), ink, ctl.look.glyph_stroke))

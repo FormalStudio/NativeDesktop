@@ -4,6 +4,7 @@
 
 use std::ops::RangeInclusive;
 
+use nd_ui::dispatch::KeyInput;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{Response, SemanticAction, Semantics, WidgetSemantics};
 use nd_ui::{Key, Role, StyleRefinement};
@@ -252,6 +253,7 @@ impl Stepper {
     /// The value in an editable field beside the arrows, with `digits` decimals.
     pub fn with_field(mut self, digits: u8) -> Self {
         self.0.props_mut().field = Some(digits);
+        self.0.dispatch_props().set_key_input(KeyInput::Text);
         self
     }
 

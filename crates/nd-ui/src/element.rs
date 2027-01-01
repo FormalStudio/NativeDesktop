@@ -22,7 +22,7 @@ use nd_gpui::gpui::{Action, KeyContext, Overflow, SharedString, StyleRefinement,
 use crate::animation::{Animation, AnimationEnded, MotionSpec, Pose, Transform};
 use crate::app::{AnyView, App, EntityId};
 use crate::backend::{AnyProps, NodeKind, Props, WidgetKind};
-use crate::dispatch::{DispatchTree, FocusScope, Focusable, KeyRoles};
+use crate::dispatch::{DispatchTree, FocusScope, Focusable, KeyInput, KeyRoles};
 use crate::rich_text::{LinkClicked, RichText, Span};
 use crate::window::Window;
 
@@ -1263,6 +1263,10 @@ impl<P> InteractiveElement for NativeElement<P> {
 
 impl<P: AnyProps> IntoElement for NativeElement<P> {
     fn into_any_element(mut self) -> AnyElement {
+        // An embedded editor can take a click without being a Tab stop.
+        if self.dispatch.roles.input == KeyInput::Text && self.dispatch.focusable.is_none() {
+            self = self.tab_stop(false);
+        }
         if self.dispatch.focusable.is_some()
             && self.kind.semantics(&self.props).is_some_and(|s| {
                 s.enabled == Some(false) || s.role == Some(crate::Role::Text) && self.dispatch.actions.is_empty()

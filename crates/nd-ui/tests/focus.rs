@@ -156,13 +156,89 @@ mod gate_m4 {
         press(&mut cx, window, "tab");
         assert!(cx.focus_visible(window));
         cx.focus(window, name);
-        assert!(!cx.focus_visible(window));
+        assert!(cx.focus_visible(window));
+        cx.pointer_down(window);
         press(&mut cx, window, "escape");
         assert!(!cx.focus_visible(window));
         press(&mut cx, window, "tab");
         assert!(cx.focus_visible(window));
         cx.pointer_down(window);
         assert!(!cx.focus_visible(window));
+    }
+
+    #[test]
+    fn keyboard_dialog_restores_the_outline_to_its_opener() {
+        let (mut cx, window, form, _) = form();
+        press(&mut cx, window, "tab");
+        press(&mut cx, window, "enter");
+        form.update(&mut cx, |view, cx| {
+            view.open = true;
+            cx.notify();
+        });
+        cx.run_until_idle();
+        assert_eq!(cx.focused(window), Some(node(&cx, "search")));
+        assert!(cx.focus_visible(window));
+        press(&mut cx, window, "escape");
+        assert_eq!(cx.focused(window), Some(node(&cx, "name")));
+        assert!(cx.focus_visible(window));
+    }
+
+    #[test]
+    fn keyboard_result_changes_keep_the_outline() {
+        struct Results;
+        impl Render for Results {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex().child(div().id("one").focusable()).child(div().id("two").focusable()).on_action(
+                    |_: &Compose, window, cx| {
+                        window.focus_id(cx, "two");
+                    },
+                )
+            }
+        }
+        let mut cx = TestApp::new();
+        cx.bind_keys([KeyBinding::new("down", Compose, None)]);
+        let handle = cx.open_window(WINDOW, |_, cx| cx.new(|_| Results));
+        let w = handle.id();
+        cx.focus_id(w, "one");
+        assert!(!cx.focus_visible(w));
+        press(&mut cx, w, "down");
+        assert_eq!(cx.focused(w), Some(node(&cx, "two")));
+        assert!(cx.focus_visible(w));
+    }
+
+    #[test]
+    fn tab_continues_from_a_pending_button() {
+        struct Actions(bool);
+        impl Render for Actions {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .child(button("top", "Top").focusable())
+                    .child(button("before", "Before").focusable())
+                    .child(button("run", "Run").disabled(self.0).focusable())
+                    .child(button("after", "After").focusable())
+                    .child(button("bottom", "Bottom").focusable())
+            }
+        }
+        for (key, expected) in [("tab", "after"), ("shift-tab", "before")] {
+            let mut cx = TestApp::new();
+            let handle = cx.open_window(WINDOW, |_, cx| cx.new(|_| Actions(false)));
+            let w = handle.id();
+            for _ in 0..3 {
+                press(&mut cx, w, "tab");
+            }
+            assert_eq!(cx.focused(w), Some(node(&cx, "run")));
+            handle.root().update(&mut cx, |view, cx| {
+                view.0 = true;
+                cx.notify();
+            });
+            cx.run_until_idle();
+            assert_eq!(cx.focused(w), None);
+            assert!(!cx.focus_visible(w));
+            assert!(!cx.focus_order(w).contains(&node(&cx, "run")));
+            press(&mut cx, w, key);
+            assert_eq!(cx.focused(w), Some(node(&cx, expected)));
+            assert!(cx.focus_visible(w));
+        }
     }
 
     #[test]

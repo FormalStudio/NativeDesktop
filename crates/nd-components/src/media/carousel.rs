@@ -20,11 +20,18 @@ impl Pages {
     }
 
     pub fn step(self, current: usize, direction: i32) -> usize {
-        match (current.min(self.last()), direction.signum()) {
-            (0, -1) if self.looping => self.last(),
-            (i, 1) if self.looping && i == self.last() => 0,
-            (i, d) => i.saturating_add_signed(d as isize).min(self.last()),
+        let current = current.min(self.last());
+        if self.looping && self.count > 0 {
+            (current as i64 + i64::from(direction)).rem_euclid(self.count as i64) as usize
+        } else {
+            current.saturating_add_signed(direction as isize).min(self.last())
         }
+    }
+
+    /// Speed can carry a short flick past halfway, but never skip a full extra picture.
+    pub fn release(self, offset: f32, velocity: f32, width: f32, max: f32) -> usize {
+        let half = width * self.fraction * 0.5;
+        self.nearest(offset + (velocity * 0.12).clamp(-half, half), width, max)
     }
 
     pub fn nearest(self, offset: f32, width: f32, max: f32) -> usize {
@@ -136,6 +143,7 @@ impl Carousel {
             .pages(pages)
             .label(if count > 0 { name(current) } else { self.label.to_string() })
             .tab_stop(count > 1)
+            .when(count > 1, |track| track.takes_return())
             .h(px(self.height))
             .flex_none()
             .on_scroll(move |_, window, app| refresh(window, app))

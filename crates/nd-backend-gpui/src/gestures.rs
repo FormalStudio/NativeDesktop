@@ -37,6 +37,10 @@ struct WindowGestures {
     dragged: bool,
     #[cfg(target_os = "linux")]
     adwaita: bool,
+    #[cfg(target_os = "linux")]
+    horizontal: nd_gesture::VelocityTracker,
+    #[cfg(target_os = "linux")]
+    lift: Option<(NodeId, f32)>,
     momentum: MomentumInference,
     /// Last force-click stage, so a deep press fires once.
     force: bool,
@@ -606,6 +610,19 @@ impl Gestures {
     pub fn scroll(&self, window: WindowId, event: &gpui::ScrollEvent, tree: Tree<'_>) -> Vec<Output> {
         let at = Point { x: event.position.x.as_f32(), y: event.position.y.as_f32() };
         self.with_scroll_hit(window, tree, at, |w, hit| {
+            let now = self.now();
+            #[cfg(target_os = "linux")]
+            if let ScrollDelta::Pixels(delta) = event.delta {
+                if event.touch_phase == TouchPhase::Started || w.router.scroll_target().is_none() {
+                    w.horizontal.reset();
+                    w.lift = None;
+                }
+                if matches!(event.touch_phase, TouchPhase::Started | TouchPhase::Moved) && delta.x != px(0.) {
+                    // Both routed and external shelves get content motion in GPUI coordinates.
+                    w.horizontal.shift(delta.x.as_f32());
+                    w.horizontal.add(now, 0.);
+                }
+            }
             #[cfg(target_os = "linux")]
             if event.touch_phase == TouchPhase::Ended
                 && let Some(target) = w.router.scroll_target()
@@ -616,12 +633,22 @@ impl Gestures {
                     .is_some_and(|p| p.snap)
             {
                 // A snapping shelf supplies its own release motion. End tracking without a fling.
+                w.lift = Some((target, w.horizontal.velocity(now)));
                 let mut lift = event.clone();
                 lift.touch_phase = TouchPhase::Cancelled;
-                return w.scroll(&lift, at, self.now(), hit);
+                return w.scroll(&lift, at, now, hit);
             }
-            w.scroll(event, at, self.now(), hit)
+            w.scroll(event, at, now, hit)
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn take_scroll_velocity(&self, window: WindowId, node: NodeId) -> f32 {
+        self.windows
+            .borrow_mut()
+            .get_mut(&window)
+            .and_then(|w| w.lift.take_if(|(target, _)| *target == node))
+            .map_or(0., |(_, velocity)| velocity)
     }
 
     #[cfg(target_os = "linux")]

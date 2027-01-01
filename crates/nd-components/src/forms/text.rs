@@ -8,6 +8,7 @@
 
 use std::rc::Rc;
 
+use nd_ui::dispatch::KeyInput;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{Response, SemanticAction, Semantics, WidgetSemantics};
 use nd_ui::{DispatchProps, EntityId, Key, Role, StyleRefinement, Styler, TextStyler, deferred};
@@ -436,7 +437,8 @@ pub fn combo_box(id: impl Into<SharedString>, options: impl IntoIterator<Item = 
 }
 
 impl<P: TextProps> TextInput<P> {
-    fn new(element: NativeElement<P>) -> Self {
+    fn new(mut element: NativeElement<P>) -> Self {
+        element.dispatch_props().set_key_input(KeyInput::Text);
         Self { element, bound: None, on_change: None, on_submit: None, on_icon: None }
     }
 

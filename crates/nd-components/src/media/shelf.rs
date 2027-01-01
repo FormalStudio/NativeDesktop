@@ -31,7 +31,7 @@ pub enum ShelfArrows {
 /// A scroll the app asked for, applied once.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ShelfScroll {
-    /// One page back (`-1`) or forward (`1`): the viewport less one card of context.
+    /// Signed page count. A page keeps one card of context.
     Page(i32),
     /// Brings card `index` to the leading edge.
     Item(usize),
@@ -136,6 +136,11 @@ impl ShelfHandle {
         self.0.borrow_mut().over_dots = hovered;
     }
 
+    #[doc(hidden)]
+    pub fn dragging(&self) -> bool {
+        self.0.borrow().drag.is_some()
+    }
+
     pub(super) fn drag(&self, pages: Pages, event: &DragEvent) {
         let mut core = self.0.borrow_mut();
         let offset = core.offset;
@@ -145,8 +150,9 @@ impl ShelfHandle {
             GesturePhase::Began | GesturePhase::Changed => ShelfScroll::Offset(x),
             phase => {
                 core.drag = None;
-                let x = if phase == GesturePhase::Cancelled { start } else { x - event.velocity.x * 0.12 };
-                ShelfScroll::Item(pages.nearest(x, core.viewport, core.max_offset))
+                let (offset, speed) =
+                    if phase == GesturePhase::Cancelled { (start, 0.) } else { (x, -event.velocity.x) };
+                ShelfScroll::Item(pages.release(offset, speed, core.viewport, core.max_offset))
             }
         };
         drop(core);
@@ -346,7 +352,7 @@ pub fn scroll_target(
             // Keep one card of context: the viewport less the widest card.
             let card = cards.iter().map(|c| c.size.width).fold(0f32, f32::max);
             let step = (viewport - card).max(card).max(1.);
-            let raw = offset + step * direction.signum() as f32;
+            let raw = offset + step * direction as f32;
             snap_offset(raw, cards, inset, max_offset, direction.signum())
         }
     };
