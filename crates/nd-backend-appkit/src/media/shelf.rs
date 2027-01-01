@@ -22,8 +22,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSBezelStyle, NSButton, NSEvent, NSEventPhase, NSResponder,
-    NSScrollElasticity, NSScrollView, NSScrollViewDidEndLiveScrollNotification,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSBezelStyle, NSButton, NSEvent, NSEventModifierFlags,
+    NSEventPhase, NSResponder, NSScrollElasticity, NSScrollView, NSScrollViewDidEndLiveScrollNotification,
     NSScrollViewWillStartLiveScrollNotification, NSView, NSViewBoundsDidChangeNotification,
 };
 use objc2_foundation::{
@@ -519,7 +519,24 @@ impl Input for ShelfInner {
         if !self.takes_focus() {
             return false;
         }
-        match event.keyCode() {
+        let code = event.keyCode();
+        // Space, Return and the keypad's Enter press the arrow that is ahead.
+        if matches!(code, 49 | 36 | 76) {
+            let held = NSEventModifierFlags::Shift
+                | NSEventModifierFlags::Control
+                | NSEventModifierFlags::Option
+                | NSEventModifierFlags::Command;
+            if event.modifierFlags().intersects(held) {
+                return false;
+            }
+            let ahead = {
+                let props = self.props.borrow();
+                props.pages.is_some_and(|p| p.looping) || props.handle.can_page_forward()
+            };
+            self.page(if ahead { 1 } else { -1 });
+            return true;
+        }
+        match code {
             123 => self.page(-1),
             124 => self.page(1),
             115 => self.apply(ShelfScroll::Item(0)),
@@ -735,5 +752,79 @@ mod tests {
         for (page, left, right, current) in got {
             assert_eq!((*left, *right, current), (24., -24., page));
         }
+    }
+
+    /// The page each key leads to, from page `from` of four.
+    fn pages_after(from: usize, keys: &[(u16, NSEventModifierFlags)]) -> Vec<usize> {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        keys.iter()
+            .map(|(code, flags)| {
+                let handle = ShelfHandle::new();
+                let props: nd_ui::backend::Props = Rc::new(ShelfProps {
+                    handle: handle.clone(),
+                    seq: 0,
+                    arrows: ShelfArrows::Never,
+                    pages: Some(Pages { count: 4, fraction: 1., looping: false, interval: None }),
+                    snap: true,
+                    label: "photos".into(),
+                    bleed: 0.,
+                    style: Default::default(),
+                });
+                let events = nd_ui::events::EventQueue::default();
+                let cx = CustomCx {
+                    mtm,
+                    node: NodeId(1),
+                    window: WindowId(1),
+                    props: &props,
+                    emit: events.emitter(NodeId(1)),
+                    wake: Waker(Default::default()),
+                    theme: nd_theme::ThemeRegistry::default().resolve(&Default::default()),
+                };
+                let mut shelf = ShelfWidget.create(&cx);
+                shelf.view().setFrame(NSRect::new(NSPoint::new(0., 0.), NSSize::new(300., 120.)));
+                for i in 0..4 {
+                    let slide = NdMediaView::new(mtm);
+                    shelf.container().unwrap().addSubview(&slide);
+                    slide.setFrame(NSRect::new(NSPoint::new(f64::from(i) * 300., 0.), NSSize::new(300., 120.)));
+                }
+                shelf.committed();
+                handle.scroll(ShelfScroll::Offset(from as f32 * 300.));
+                shelf.committed();
+                let none = objc2_foundation::NSString::from_str("");
+                let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                    objc2_app_kit::NSEventType::KeyDown,
+                    NSPoint::new(0., 0.),
+                    *flags,
+                    0.,
+                    0,
+                    None,
+                    &none,
+                    &none,
+                    false,
+                    *code,
+                )
+                .expect("a key event");
+                shelf.view().keyDown(&event);
+                handle.destination_page()
+            })
+            .collect()
+    }
+    static KEYS: std::sync::OnceLock<[Vec<usize>; 2]> = std::sync::OnceLock::new();
+    extern "C" fn measure_keys() {
+        let plain = NSEventModifierFlags::empty();
+        let _ = KEYS.set([
+            pages_after(1, &[(49, plain), (36, plain), (76, plain), (36, NSEventModifierFlags::Command)]),
+            pages_after(3, &[(49, plain), (36, plain), (76, plain)]),
+        ]);
+    }
+    #[used]
+    #[unsafe(link_section = "__DATA,__mod_init_func")]
+    static MEASURE_KEYS: extern "C" fn() = measure_keys;
+
+    #[test]
+    fn space_and_return_press_the_arrow_ahead() {
+        let [middle, end] = KEYS.get().unwrap();
+        assert_eq!(middle, &[2, 2, 2, 1]);
+        assert_eq!(end, &[2, 2, 2]);
     }
 }

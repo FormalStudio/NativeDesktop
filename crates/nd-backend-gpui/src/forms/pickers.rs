@@ -461,7 +461,9 @@ pub(crate) fn color_well(
     let mut root = div().flex().flex_col().child(with_style(swatch, &p.style));
     if open {
         let look = b.popover_look();
-        let part = super::Ctl { look, ..ctl.part(hex_focus, window) };
+        let mut part = super::Ctl { look, ..ctl.part(hex_focus, window) };
+        // Only a click reaches this field, and the keys typed into it count as the well's.
+        part.sink.keyboard = false;
         let f = Field {
             multiline: false,
             secure: false,

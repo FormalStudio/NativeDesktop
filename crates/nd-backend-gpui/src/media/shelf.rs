@@ -20,6 +20,8 @@ use crate::render::Build;
 const SETTLE: Duration = Duration::from_millis(150);
 /// Paging and settling glide over this long.
 const GLIDE: Duration = Duration::from_millis(300);
+/// Part of a wheel's notch is forgotten after this long without another.
+const NOTCH_PAUSE: Duration = Duration::from_secs(1);
 const ARROW: f32 = 32.;
 const ARROW_INSET: f32 = 8.;
 
@@ -52,13 +54,20 @@ pub(crate) struct ShelfState {
     glide: Option<Glide>,
     wheeled: Option<Instant>,
     wheel_remainder: f64,
+    notched: Option<Instant>,
     advance: Option<gpui::Task<()>>,
     geometry: Option<(f32, f32, usize)>,
 }
 
 impl ShelfState {
     fn wheel_pages(&mut self, lines: f32) -> i32 {
-        self.wheel_remainder -= f64::from(lines) / lines_per_notch();
+        let notches = -f64::from(lines) / lines_per_notch();
+        let now = Instant::now();
+        let paused = self.notched.replace(now).is_some_and(|t| now.saturating_duration_since(t) >= NOTCH_PAUSE);
+        if paused || notches * self.wheel_remainder < 0. {
+            self.wheel_remainder = 0.;
+        }
+        self.wheel_remainder += notches;
         // AxisValue120 fractions arrive rounded to f32.
         let nearest = self.wheel_remainder.round();
         if (self.wheel_remainder - nearest).abs() < 1e-6 {

@@ -2412,6 +2412,14 @@ mod r3 {
         assert_eq!(handle.current_page(), 3);
     }
 
+    pub fn a_turned_wheel_starts_a_new_notch() {
+        let (mut rig, handle) = bleeding(4, 1, false);
+        notch(&mut rig, -1., 0., false);
+        notch(&mut rig, -0.5, 0., false);
+        notch(&mut rig, 1., 0., false);
+        assert_eq!(handle.destination_page(), 0);
+    }
+
     pub fn shift_wheel_turns_one_page() {
         let (mut rig, handle) = bleeding(4, 1, false);
         reduced(&mut rig);
@@ -2676,6 +2684,7 @@ fn main() {
         ("r3::shift_wheel_counts_notches_on_a_snapping_shelf", r3::shift_wheel_counts_notches_on_a_snapping_shelf),
         ("r3::shift_wheel_turns_one_page", r3::shift_wheel_turns_one_page),
         ("r3::fractional_wheel_notches_add_up", r3::fractional_wheel_notches_add_up),
+        ("r3::a_turned_wheel_starts_a_new_notch", r3::a_turned_wheel_starts_a_new_notch),
         (
             "r3::a_sideways_wheel_pages_but_a_vertical_wheel_does_not",
             r3::a_sideways_wheel_pages_but_a_vertical_wheel_does_not,
